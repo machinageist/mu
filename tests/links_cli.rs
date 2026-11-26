@@ -132,7 +132,8 @@ fn help_documents_link_controls_and_epub_navigation() {
     for expected in [
         "--links <WHEN>",
         "Shift-Tab",
-        "selected EPUB link",
+        "select next, previous EPUB or webpage link",
+        "follow a selected link",
         "Backspace",
     ] {
         assert!(help.contains(expected), "missing help: {expected}");

@@ -17,7 +17,9 @@ mod style;
 mod table;
 
 pub use book::{extract, sniff_bytes};
-pub use format::{Format, detect, present, present_interactive, present_outlined, sniff};
+pub use format::{
+    Format, detect, present, present_interactive, present_interactive_web, present_outlined, sniff,
+};
 pub use image::{CellSize, ImageMode, ImageOptions, Protocol};
 pub use outline::{outline, outline_entries};
 pub use render::{

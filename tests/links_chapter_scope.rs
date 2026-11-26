@@ -329,10 +329,18 @@ fn zero_width_ids_and_named_anchors_still_find_following_content_in_their_chapte
                 );
                 assert_eq!(rendered.links.len(), 4);
                 for (label, expected, column) in [
-                    ("INLINE", "prefix INLINE_TARGET", 7),
+                    (
+                        "INLINE",
+                        if width == 20 {
+                            "INLINE_TARGET"
+                        } else {
+                            "  prefix INLINE_TARGET"
+                        },
+                        if width == 20 { 0 } else { 9 },
+                    ),
                     ("LEGACY", "LEGACY_TARGET", 0),
-                    ("BLOCK", "BLOCK_TARGET", 0),
-                    ("THROUGH_DIV", "DIV_TARGET", 0),
+                    ("BLOCK", "  BLOCK_TARGET", 2),
+                    ("THROUGH_DIV", "  DIV_TARGET", 2),
                 ] {
                     let anchor = destination(&rendered, label);
                     let line = strip_sgr(rendered.text.lines().nth(anchor.line).unwrap());
@@ -358,7 +366,7 @@ fn only_reserved_epub_chapter_wrappers_end_the_pending_anchor_scope() {
             "<p><a href='#before'>BEFORE</a> <a href='#inside'>INSIDE</a></p><a id='before'></a><div id='{id}'><a id='inside'></a></div><p>TARGET</p>"
         );
         let rendered = present_outlined(&html, Format::Epub, &Options::new(60, false));
-        assert_eq!(rendered.text, "BEFORE INSIDE\n\nTARGET\n");
+        assert_eq!(rendered.text, "  BEFORE INSIDE\n\n  TARGET\n");
         if scoped {
             assert!(rendered.links.is_empty());
             assert!(rendered.anchors.is_empty());
@@ -366,7 +374,8 @@ fn only_reserved_epub_chapter_wrappers_end_the_pending_anchor_scope() {
             assert_eq!(rendered.links.len(), 2, "ordinary identity {id}");
             for label in ["BEFORE", "INSIDE"] {
                 let anchor = destination(&rendered, label);
-                assert_eq!(rendered.text.lines().nth(anchor.line), Some("TARGET"));
+                assert_eq!(rendered.text.lines().nth(anchor.line), Some("  TARGET"));
+                assert_eq!(anchor.column, 2);
             }
         }
         let plain_html = present_outlined(&html, Format::Html, &Options::new(60, false));

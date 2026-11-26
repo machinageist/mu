@@ -14,7 +14,8 @@ use std::process::ExitCode;
 
 use mu::{
     CellSize, Format, ImageMode, ImageOptions, InteractiveRendered, Options, Protocol, Rendered,
-    extract, outline, present_interactive, present_outlined, sniff, sniff_bytes,
+    extract, outline, present_interactive, present_interactive_web, present_outlined, sniff,
+    sniff_bytes,
 };
 
 const USAGE: &str = "\
@@ -62,10 +63,10 @@ Pager keys:
   / ?                   search forward, back n N                  next, previous match
   o                     outline of headings  Esc                  clear search highlight
   h l  Left Right       scroll sideways (wide tables)
-  Tab  Shift-Tab        select next, previous EPUB chapter link
-  Enter                 follow a selected EPUB link (otherwise scroll a line)
-  Backspace             return from an EPUB link jump
-  Left-click            follow an internal EPUB link; mouse wheel scrolls
+  Tab  Shift-Tab        select next, previous EPUB or webpage link
+  Enter                 follow a selected link (otherwise scroll a line)
+  Backspace             return from a link jump or webpage
+  Left-click            follow an EPUB or webpage link; mouse wheel scrolls
   q  Ctrl-C             quit";
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -128,6 +129,7 @@ struct Args {
 }
 
 // Input ready to render: one or more parts, each in its own format
+#[derive(Clone)]
 struct Source {
     parts: Vec<(String, Format)>,
     title: String,
@@ -137,6 +139,7 @@ struct Source {
     failure: Option<String>,
     // The file or URL's extension, naming the language of source code
     language: Option<String>,
+    final_url: Option<String>,
 }
 
 enum Command {
@@ -196,6 +199,9 @@ const URL_PATH_ENDS: [char; 2] = ['?', '#'];
 // The extension of a path or URL path, if it has one
 fn extension(path: &str) -> Option<String> {
     let name = path.rsplit('/').next()?;
+    if let Some(language) = Format::shell_startup_language(name) {
+        return Some(language.to_owned());
+    }
     std::path::Path::new(name)
         .extension()
         .and_then(|ext| ext.to_str())
@@ -224,6 +230,7 @@ fn load_file(args: &Args) -> Result<Source, String> {
         images: args.images.unwrap_or(ImageMode::Auto),
         failure: None,
         language: file.and_then(extension),
+        final_url: None,
     })
 }
 
@@ -255,6 +262,7 @@ fn load_url(args: &Args, url: &str) -> Result<Source, String> {
         parts.push(decode(&response.body, format).map_err(|error| format!("{url}: {error}"))?);
     }
     Ok(Source {
+        final_url: Some(response.final_url.clone()),
         parts,
         title: url.to_owned(),
         base: Some(args.base.clone().unwrap_or(response.final_url.clone())),
@@ -322,7 +330,13 @@ fn append_rendered(joined: &mut Rendered, part: Rendered) -> (usize, usize) {
 fn present_all_interactive(source: &Source, options: &Options) -> InteractiveRendered {
     let mut joined = InteractiveRendered::default();
     for (input, format) in &source.parts {
-        let part = present_interactive(input, *format, options);
+        let part = if *format == Format::Html
+            && let Some(url) = &source.final_url
+        {
+            present_interactive_web(input, options, url)
+        } else {
+            present_interactive(input, *format, options)
+        };
         if part.document.text.is_empty() {
             continue;
         }
@@ -376,6 +390,12 @@ fn show(args: &Args, source: &Source) -> ExitCode {
     if should_page(&args.paging, &rendered.document.text)
         && let Ok(session) = pager::Session::open()
     {
+        if source.final_url.is_some()
+            && source.parts.len() == 1
+            && source.parts[0].1 == Format::Html
+        {
+            return navigate_web(args, source, interactive, rendered, session);
+        }
         // The render above already used this geometry, so the pager need not repeat it
         let mut previous = term::size();
         let mut relayout = |size: term::Size| {
@@ -411,6 +431,287 @@ fn show(args: &Args, source: &Source) -> ExitCode {
     };
 
     write_out(&output)
+}
+
+fn url_fragment(url: &str) -> Option<&str> {
+    url.split_once('#').map(|(_, fragment)| fragment)
+}
+
+fn decode_fragment(fragment: &str) -> Option<String> {
+    let bytes = fragment.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok()?;
+            if let Ok(value) = u8::from_str_radix(hex, 16) {
+                decoded.push(value);
+                i += 3;
+                continue;
+            }
+        }
+        decoded.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(decoded).ok()
+}
+
+const NAVIGATION_TIMEOUT_SECONDS: &str = "15";
+const NAVIGATION_RESPONSE_LIMIT: u64 = 4 * 1024 * 1024;
+const NAVIGATION_STDERR_LIMIT: u64 = 64 * 1024;
+const NAVIGATION_CACHE_LIMIT: usize = 16 * 1024 * 1024;
+const NAVIGATION_HISTORY_LIMIT: usize = 64;
+
+// Count all owned strings, including URL metadata, not just document text.
+fn source_bytes(source: &Source) -> usize {
+    source
+        .parts
+        .iter()
+        .map(|(text, _)| text.len())
+        .sum::<usize>()
+        .saturating_add(source.title.len())
+        .saturating_add(source.base.as_ref().map_or(0, String::len))
+        .saturating_add(source.failure.as_ref().map_or(0, String::len))
+        .saturating_add(source.language.as_ref().map_or(0, String::len))
+        .saturating_add(source.final_url.as_ref().map_or(0, String::len))
+}
+
+fn cache_page(pages: &mut Vec<(Source, pager::PageView)>, page: Source, view: pager::PageView) {
+    let bytes = source_bytes(&page);
+    // An oversized initial page is still displayed, but cannot be cached.
+    if bytes > NAVIGATION_CACHE_LIMIT {
+        pages.clear();
+        return;
+    }
+    let mut total = pages
+        .iter()
+        .map(|(source, _)| source_bytes(source))
+        .sum::<usize>();
+    while !pages.is_empty()
+        && (pages.len() >= NAVIGATION_HISTORY_LIMIT || total > NAVIGATION_CACHE_LIMIT - bytes)
+    {
+        total -= source_bytes(&pages.remove(0).0);
+    }
+    pages.push((page, view));
+}
+
+// Follow links with a fresh curl process: no command-line request options or curlrc.
+// curl enforces the username prohibition for every redirect, before connecting.
+fn fetch_navigation(url: &str) -> Result<Source, String> {
+    use std::process::{Command, Stdio};
+    let request = fetch::Request {
+        url: url.to_owned(),
+        timeout: Some(NAVIGATION_TIMEOUT_SECONDS.to_owned()),
+        ..Default::default()
+    };
+    let mut args = vec![
+        "-q".to_owned(),
+        "--globoff".to_owned(),
+        "--disallow-username-in-url".to_owned(),
+    ];
+    args.extend(fetch::curl_args(&request, VERSION));
+    let mut child = Command::new("curl")
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|_| "Navigation failed")?;
+    // Drain stderr concurrently so neither pipe can block curl. Retain only a
+    // bounded prefix; errors and final URL are never displayed verbatim.
+    let stderr = child.stderr.take().ok_or("Navigation failed")?;
+    let stderr_reader = std::thread::spawn(move || {
+        let mut stderr = stderr;
+        let mut bytes = Vec::new();
+        let result = stderr
+            .by_ref()
+            .take(NAVIGATION_STDERR_LIMIT + 1)
+            .read_to_end(&mut bytes);
+        let _ = io::copy(&mut stderr, &mut io::sink());
+        result.map(|_| bytes)
+    });
+    let mut stdout = Vec::new();
+    let read = child
+        .stdout
+        .take()
+        .ok_or("Navigation failed")?
+        .take(NAVIGATION_RESPONSE_LIMIT + 1)
+        .read_to_end(&mut stdout);
+    if read.is_err() || stdout.len() as u64 > NAVIGATION_RESPONSE_LIMIT {
+        let _ = child.kill();
+    }
+    let status = child.wait().map_err(|_| "Navigation failed")?;
+    let stderr = stderr_reader
+        .join()
+        .map_err(|_| "Navigation failed")?
+        .map_err(|_| "Navigation failed")?;
+    if read.is_err()
+        || stdout.len() as u64 > NAVIGATION_RESPONSE_LIMIT
+        || stderr.len() as u64 > NAVIGATION_STDERR_LIMIT
+        || !status.success()
+    {
+        return Err("Navigation failed".into());
+    }
+    let final_url = String::from_utf8_lossy(&stderr)
+        .lines()
+        .find_map(|line| line.strip_prefix("mu-final-url:"))
+        .filter(|url| !url.is_empty())
+        .ok_or("Navigation failed")?
+        .to_owned();
+    let response = fetch::parse_response(&stdout);
+    if response.status < 200 || response.status >= 400 {
+        return Err("Navigation failed".into());
+    }
+    let format = response
+        .content_type()
+        .and_then(Format::from_media_type)
+        .or_else(|| Format::from_url_path(&final_url));
+    let (input, format) = decode(&response.body, format).map_err(|_| "Navigation failed")?;
+    if input.len() as u64 > NAVIGATION_RESPONSE_LIMIT {
+        return Err("Navigation failed".into());
+    }
+    Ok(Source {
+        parts: vec![(input, format)],
+        title: final_url.clone(),
+        base: Some(final_url.clone()),
+        images: ImageMode::Never,
+        failure: None,
+        language: extension(&final_url),
+        final_url: Some(final_url),
+    })
+}
+
+fn navigate_web(
+    args: &Args,
+    initial: &Source,
+    options: Options,
+    rendered: InteractiveRendered,
+    mut session: pager::Session,
+) -> ExitCode {
+    // Keep rendered source in memory: Back never repeats the original credentialed request.
+    let mut pages: Vec<(Source, pager::PageView)> = Vec::new();
+    let mut current = Source {
+        parts: initial.parts.clone(),
+        title: initial.title.clone(),
+        base: initial.base.clone(),
+        images: initial.images,
+        failure: None,
+        language: initial.language.clone(),
+        final_url: initial.final_url.clone(),
+    };
+    let mut view = None;
+    let mut first = Some(rendered);
+    let mut failed = false;
+    let mut fragment = initial
+        .final_url
+        .as_deref()
+        .and_then(url_fragment)
+        .map(str::to_owned);
+    loop {
+        let mut page_options = options.clone();
+        page_options.images = resolve_images(current.images, current.base.clone());
+        page_options.images.protocol = options.images.protocol;
+        page_options.language = current.language.clone();
+        let size = session.size();
+        page_options.width = args.width.map_or_else(
+            || auto_width(size.columns, current.is_wide()),
+            |width| width.max(MIN_WIDTH),
+        );
+        page_options.images = images_for_size(current.images, current.base.clone(), Some(size));
+        page_options.images.protocol = options.images.protocol;
+        let rendered = first
+            .take()
+            .unwrap_or_else(|| present_all_interactive(&current, &page_options));
+        if let Some(id) = fragment.take().and_then(|id| decode_fragment(&id))
+            && let Some(anchor) = rendered
+                .document
+                .anchors
+                .iter()
+                .find(|anchor| anchor.id == id)
+        {
+            view = Some(pager::PageView {
+                top: anchor.line,
+                left: 0,
+            });
+        }
+        let mut previous = Some(size);
+        let mut relayout = |size: term::Size| {
+            if previous == Some(size) {
+                return None;
+            }
+            previous = Some(size);
+            let mut next = page_options.clone();
+            next.width = args.width.map_or_else(
+                || auto_width(size.columns, current.is_wide()),
+                |width| width.max(MIN_WIDTH),
+            );
+            next.images = images_for_size(current.images, current.base.clone(), Some(size));
+            next.images.protocol = page_options.images.protocol;
+            Some(present_all_interactive(&current, &next))
+        };
+        let anchor_ids: Vec<String> = rendered
+            .document
+            .anchors
+            .iter()
+            .map(|anchor| anchor.id.clone())
+            .collect();
+        let title = if failed {
+            "Navigation failed"
+        } else {
+            &current.title
+        };
+        let request =
+            match session.run_navigation(title, rendered, &mut relayout, view, !pages.is_empty()) {
+                Ok(Some(request)) => request,
+                Ok(None) => return ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("{PROGRAM}: {error}");
+                    return ExitCode::from(EXIT_FAILURE);
+                }
+            };
+        view = Some(request.view);
+        failed = false;
+        if request.url.is_empty() {
+            if let Some((previous, previous_view)) = pages.pop() {
+                current = previous;
+                view = Some(previous_view);
+            }
+            continue;
+        }
+        if let Some((target_page, raw_fragment)) = request.url.split_once('#')
+            && current
+                .final_url
+                .as_deref()
+                .is_some_and(|url| url.split('#').next() == Some(target_page))
+        {
+            if raw_fragment.is_empty() {
+                cache_page(&mut pages, current.clone(), request.view);
+                view = Some(pager::PageView { top: 0, left: 0 });
+            } else if decode_fragment(raw_fragment).is_some_and(|id| anchor_ids.contains(&id)) {
+                fragment = Some(raw_fragment.to_owned());
+                cache_page(&mut pages, current.clone(), request.view);
+            }
+            continue;
+        }
+        let next = fetch_navigation(&request.url);
+        if let Err(error) = session.discard_pending_input() {
+            eprintln!("{PROGRAM}: {error}");
+            return ExitCode::from(EXIT_FAILURE);
+        }
+        match next {
+            Ok(next) => {
+                cache_page(&mut pages, current, request.view);
+                fragment = next
+                    .final_url
+                    .as_deref()
+                    .and_then(url_fragment)
+                    .map(str::to_owned);
+                current = next;
+                view = None;
+            }
+            Err(_) => failed = true,
+        }
+    }
 }
 
 // Write output to stdout in one call, treating a closed pipe as success
@@ -718,3 +1019,7 @@ fn supports_links() -> bool {
                 .is_ok_and(|version| version >= MIN_LINK_VTE_VERSION)
     })
 }
+
+#[cfg(test)]
+#[path = "main/navigation_tests.rs"]
+mod navigation_tests;

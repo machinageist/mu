@@ -9,7 +9,7 @@ mod common;
 #[test]
 fn an_inline_fragment_at_a_full_line_follows_its_next_visible_character() {
     let rendered = present_outlined(
-        "<p><a href='#edge'>Go</a></p><p>abcdefghijklmnopqrst<span id='edge'>X</span></p>",
+        "<p><a href='#edge'>Go</a></p><p>abcdefghijklmnopqr<span id='edge'>X</span></p>",
         Format::Epub,
         &Options::new(20, false),
     );

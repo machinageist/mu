@@ -43,6 +43,8 @@ The pager keeps a pixel-resolution image sidecar instead of shrinking covers to 
 
 Half-block text remains available throughout. Unknown or multiplexed terminals, a rejected upload/placement, a missing acknowledgement or a resource limit keep that fallback rather than leaving holes in the page. iTerm2 inline images remain available for straight output, not the pager. `--images never` and color-off behavior are unchanged.
 
+Standalone linked EPUB images are drawn above their linked text labels. Downscaling uses area resampling, including for fractional ratios; results still depend on the source image and terminal resolution.
+
 ## Image formats {#image-formats}
 
 PNG, JPEG, GIF (first frame) and WebP are decoded by format, detected from their magic bytes. SVG is rendered with `resvg`. SVG text isn't rendered, and an SVG can't load external files or URLs.
@@ -56,7 +58,7 @@ PNG, JPEG, GIF (first frame) and WebP are decoded by format, detected from their
 |---|---|
 | Local paths | Always (unless images are off). Relative to the input file, or to `--base`. Piped input needs `--base` |
 | `data:` URIs | Always (unless images are off). Base64 or percent-encoded |
-| Remote `http(s)` | Only with `--images fetch`, which is the default when the input itself is a URL. Fetched with the system `curl`, 10 s timeout, 20 MB cap, http(s) only including on redirect |
+| Remote `http(s)` | Only with `--images fetch`, which is the default for the initial URL input; pages followed in the pager do not load images. Fetched with the system `curl`, 10 s timeout, 20 MB cap, http(s) only including on redirect |
 
 > [!NOTE]
 > A local file can't make mu touch the network unless you ask it to.

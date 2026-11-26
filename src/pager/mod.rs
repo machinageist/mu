@@ -203,6 +203,31 @@ struct Visit {
     source: usize,
 }
 
+/// Scroll position to restore when revisiting a rendered page.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PageView {
+    pub top: usize,
+    pub left: usize,
+}
+
+/// A request for the caller to navigate; the pager never fetches the URL.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NavigationRequest {
+    pub url: String,
+    pub view: PageView,
+}
+
+// Web renderers supply already validated absolute URLs; reject other schemes here too.
+fn is_web_target(target: &str) -> bool {
+    (target
+        .get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("http://"))
+        || target
+            .get(..8)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://")))
+        && !target.chars().any(char::is_control)
+}
+
 // Everything the pager shows and remembers between keys, apart from the terminal itself
 struct Pager {
     title: String,
@@ -212,6 +237,9 @@ struct Pager {
     // Keep source encounter order stable; layout order may change when table cells reflow
     links: Vec<NavigationLink>,
     link_order: Vec<usize>,
+    web_navigation: bool,
+    web_back: bool,
+    navigation: Option<NavigationRequest>,
     regions: Vec<LinkRegion>,
     managed_images: bool,
     // Selection indexes link_order; return history indexes the stable source vector
@@ -234,6 +262,10 @@ struct Pager {
 impl Pager {
     // Start at the top of a document shown `rows` lines at a time
     fn new(title: &str, rendered: Rendered, rows: usize) -> Pager {
+        Self::new_with_navigation(title, rendered, rows, false)
+    }
+
+    fn new_with_navigation(title: &str, rendered: Rendered, rows: usize, web: bool) -> Pager {
         let document = Document::new(rendered.text);
         let view = View {
             top: 0,
@@ -247,6 +279,9 @@ impl Pager {
             anchors: HashMap::new(),
             links: Vec::new(),
             link_order: Vec::new(),
+            web_navigation: web,
+            web_back: false,
+            navigation: None,
             regions: Vec::new(),
             managed_images: false,
             selected_link: None,
@@ -263,6 +298,11 @@ impl Pager {
         };
         pager.set_navigation(rendered.anchors, rendered.links);
         pager
+    }
+
+    fn restore_view(&mut self, view: PageView) {
+        self.view.top = view.top.min(self.view.max_top());
+        self.left = view.left.min(self.max_left());
     }
 
     // Act on one key; true means quit
@@ -336,6 +376,14 @@ impl Pager {
                 if let Some(visit) = self.history.pop_back() {
                     self.view.top = visit.top.min(self.view.max_top());
                     self.left = visit.left.min(self.max_left());
+                } else if self.web_navigation {
+                    self.navigation = Some(NavigationRequest {
+                        url: String::new(),
+                        view: PageView {
+                            top: self.view.top,
+                            left: self.left,
+                        },
+                    });
                 }
             }
             Some(Action::ClearSearch) => self.search = None,
@@ -352,7 +400,7 @@ impl Pager {
         false
     }
 
-    // Only resolvable internal links enter the selection cycle. Reflow uses fresh metadata;
+    // Only resolvable links enter the selection cycle. Reflow uses fresh metadata;
     // return positions follow their source link, or are dropped if that identity changed.
     fn set_navigation(&mut self, anchors: Vec<Anchor>, mut links: Vec<NavigationLink>) {
         self.anchors.clear();
@@ -398,7 +446,9 @@ impl Pager {
         self.link_order = (0..self.links.len())
             .filter(|&index| {
                 let link = &self.links[index];
-                link.line < self.document.len() && self.anchors.contains_key(&link.target)
+                link.line < self.document.len()
+                    && (self.anchors.contains_key(&link.target)
+                        || (self.web_navigation && is_web_target(&link.target)))
             })
             .collect();
         self.link_order.sort_by_key(|&source| {
@@ -544,6 +594,20 @@ impl Pager {
 
     // Keyboard and mouse share canonical source identity and the exact departure view
     fn follow_source(&mut self, source: usize) {
+        if let Some(link) = self.links.get(source)
+            && !self.anchors.contains_key(&link.target)
+            && self.web_navigation
+            && is_web_target(&link.target)
+        {
+            self.navigation = Some(NavigationRequest {
+                url: link.target.clone(),
+                view: PageView {
+                    top: self.view.top,
+                    left: self.left,
+                },
+            });
+            return;
+        }
         let Some((line, column)) = self
             .links
             .get(source)
@@ -804,7 +868,7 @@ impl Pager {
             String::new()
         };
         let place = format!("{column}{first}-{last}/{} {percent}%", view.total);
-        let back = if self.history.is_empty() {
+        let back = if self.history.is_empty() && !self.web_back {
             ""
         } else {
             "  Backspace back"
@@ -1001,6 +1065,42 @@ impl Session {
         rendered: InteractiveRendered,
         relayout: &mut dyn FnMut(Size) -> Option<InteractiveRendered>,
     ) -> io::Result<()> {
+        self.run_page(title, rendered, relayout, None, false, false)
+            .map(|_| ())
+    }
+
+    // Discard keystrokes accumulated while a navigation request was fetching.
+    pub fn discard_pending_input(&self) -> io::Result<()> {
+        use std::os::fd::AsRawFd;
+        // SAFETY: tty is an open terminal descriptor and TCIFLUSH takes no pointer.
+        if unsafe { libc::tcflush(self.tty.as_raw_fd(), libc::TCIFLUSH) } == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    /// Display one web page and return a navigation request, or None on quit.
+    /// The session stays open so a caller can render another page or restore one.
+    pub fn run_navigation(
+        &mut self,
+        title: &str,
+        rendered: InteractiveRendered,
+        relayout: &mut dyn FnMut(Size) -> Option<InteractiveRendered>,
+        view: Option<PageView>,
+        has_back: bool,
+    ) -> io::Result<Option<NavigationRequest>> {
+        self.run_page(title, rendered, relayout, view, true, has_back)
+    }
+
+    fn run_page(
+        &mut self,
+        title: &str,
+        rendered: InteractiveRendered,
+        relayout: &mut dyn FnMut(Size) -> Option<InteractiveRendered>,
+        view: Option<PageView>,
+        web: bool,
+        has_back: bool,
+    ) -> io::Result<Option<NavigationRequest>> {
         let resize = ResizeSignal::install()?;
         let mut size = self.size();
         let InteractiveRendered {
@@ -1011,8 +1111,16 @@ impl Session {
         self.track_links(&document);
         let managed_images = !images.is_empty();
         let mut graphics = graphics::Manager::new(native_images(images));
-        let mut pager = Pager::new(title, document, body_rows(size));
+        let mut pager = if web {
+            Pager::new_with_navigation(title, document, body_rows(size), true)
+        } else {
+            Pager::new(title, document, body_rows(size))
+        };
+        pager.web_back = has_back;
         pager.columns = size.columns;
+        if let Some(view) = view {
+            pager.restore_view(view);
+        }
         pager.regions = link_regions;
         pager.managed_images = managed_images;
         let mut frame = String::new();
@@ -1078,7 +1186,10 @@ impl Session {
             }
             let decoded = if input_ready {
                 let count = match self.tty.read(&mut keys) {
-                    Ok(0) => return self.finish_graphics(&mut graphics),
+                    Ok(0) => {
+                        self.finish_graphics(&mut graphics)?;
+                        return Ok(None);
+                    }
                     Ok(count) => count,
                     Err(error)
                         if matches!(
@@ -1113,7 +1224,12 @@ impl Session {
                     continue;
                 }
                 if pager.handle(key) {
-                    return self.finish_graphics(&mut graphics);
+                    self.finish_graphics(&mut graphics)?;
+                    return Ok(None);
+                }
+                if let Some(request) = pager.navigation.take() {
+                    self.finish_graphics(&mut graphics)?;
+                    return Ok(Some(request));
                 }
             }
         }
@@ -1178,7 +1294,7 @@ impl Session {
     }
 
     // Read the window size from the terminal itself
-    fn size(&self) -> Size {
+    pub fn size(&self) -> Size {
         term::fd_size(self.tty.as_raw_fd()).unwrap_or(FALLBACK_SIZE)
     }
 }
@@ -1409,6 +1525,9 @@ fn fit_left(text: &str, room: usize) -> String {
     }
     format!("{ELLIPSIS}{}", &text[start..])
 }
+
+#[cfg(test)]
+mod web_navigation_tests;
 
 #[cfg(test)]
 mod tests {

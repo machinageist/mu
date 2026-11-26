@@ -187,7 +187,10 @@ fn front_matter(package: &str) -> String {
     }
     let creators = elements_text(package, CREATOR);
     if !creators.is_empty() {
-        out.push_str(&format!("<p><em>{}</em></p>\n", creators.join(", ")));
+        out.push_str(&format!(
+            "<p style=\"text-indent: 0\"><em>{}</em></p>\n",
+            creators.join(", ")
+        ));
     }
     out
 }
@@ -544,10 +547,19 @@ fn rewrite(
             }
             (_, false)
                 if tag.attr(ID).is_some()
+                    || (local == "p" && image_only_paragraph(body, &tag))
                     || (local == A && (tag.attr(NAME).is_some() || tag.attr(HREF).is_some())) =>
             {
                 let mut replacement = format!("<{}", tag.name);
+                let image_only = local == "p" && image_only_paragraph(body, &tag);
                 for (name, value) in &tag.attrs {
+                    if image_only && name.eq_ignore_ascii_case("style") {
+                        replacement.push_str(&format!(
+                            " {name}=\"text-indent: 0; {}\"",
+                            escape_source(value)
+                        ));
+                        continue;
+                    }
                     let value = if name.eq_ignore_ascii_case(ID)
                         || (local == A && name.eq_ignore_ascii_case(NAME))
                     {
@@ -572,6 +584,9 @@ fn rewrite(
                     };
                     replacement.push_str(&format!(" {name}=\"{value}\""));
                 }
+                if image_only && tag.attr("style").is_none() {
+                    replacement.push_str(" style=\"text-indent: 0\"");
+                }
                 replacement.push_str(if self_closing { "/>" } else { ">" });
                 Some(replacement)
             }
@@ -585,6 +600,28 @@ fn rewrite(
     }
     out.push_str(&body[copied..]);
     out
+}
+
+// A paragraph containing only an image fallback is not prose.
+fn image_only_paragraph(body: &str, paragraph: &Tag<'_>) -> bool {
+    let content = &body[paragraph.stop..];
+    let mut previous = 0;
+    let mut linked = false;
+    let mut image = false;
+    for tag in tags(content) {
+        if !content[previous..tag.start].trim().is_empty() {
+            return false;
+        }
+        previous = tag.stop;
+        match (tag.name.to_ascii_lowercase().as_str(), tag.end) {
+            ("a", false) if !linked && !image => linked = true,
+            ("a", true) if linked && image => linked = false,
+            ("img" | "image", false) if !image => image = true,
+            ("p", true) => return image && !linked,
+            _ => return false,
+        }
+    }
+    false
 }
 
 // Collision-free chapter and fragment identities, including literal percent signs and Unicode.
@@ -972,7 +1009,7 @@ mod tests {
         assert_eq!(
             html,
             format!(
-                "<html><body>\n<h1>A &amp; B</h1>\n<p><em>Ann, Bo</em></p>\n<div id=\"{one_top}\"><div class=\"c\">\n\
+                "<html><body>\n<h1>A &amp; B</h1>\n<p style=\"text-indent: 0\"><em>Ann, Bo</em></p>\n<div id=\"{one_top}\"><div class=\"c\">\n\
 <h1>One</h1><p><img src=\"{uri}\" alt=\"Pic\"> <a href=\"#{target}\">next</a> <a href=\"https://x.org\">web</a></p>\n</div></div>\n\
 <div id=\"{two_top}\"><h1>Two</h1>Lost\n<span><img src=\"{uri}\" alt=\"\"></span></div>\n</body></html>\n"
             )

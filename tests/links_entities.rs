@@ -408,7 +408,7 @@ fn root_body_legacy_anchor_and_image_identities_decode_entities_once() {
         &[
             ("ROOT", "ROOT_AND_BODY_TARGET"),
             ("BODY", "ROOT_AND_BODY_TARGET"),
-            ("LEGACY", "LEGACY_TARGET"),
+            ("LEGACY", "  LEGACY_TARGET"),
             ("IMAGE", "IMAGE_TARGET"),
             ("SVG", "SVG_TARGET"),
         ],
@@ -485,7 +485,7 @@ fn external_entity_decoding_preserves_source_scheme_and_rejection_provenance() {
         );
         assert_eq!(
             rendered.text,
-            format!("\x1b]8;;{uri}\x1b\\EXTERNAL\x1b]8;;\x1b\\\n")
+            format!("  \x1b]8;;{uri}\x1b\\EXTERNAL\x1b]8;;\x1b\\\n")
         );
         assert!(rendered.links.is_empty());
     }

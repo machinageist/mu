@@ -81,4 +81,4 @@ Every key above becomes part of the 1.0 promise, so the 1.0 release candidates r
 
 ## Small debts to fold in along the way
 
-- The README gives the binary size as about 2.0 MB, which is out of date. Measure it again each release, and set a size budget in 0.11.0 once release binaries exist
+- Set a binary-size budget in 0.11.0 using release binaries for supported platforms

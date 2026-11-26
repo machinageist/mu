@@ -548,8 +548,32 @@ impl<'a> LineBuilder<'a> {
 
 // Wrap atoms into lines no wider than `limit`, each one self-contained in style
 pub fn wrap(atoms: &[Atom], arena: &str, limit: usize, base: Style, color: bool) -> Vec<Line> {
+    wrap_indented(atoms, arena, limit, base, color, 0)
+}
+
+pub(crate) fn wrap_indented(
+    atoms: &[Atom],
+    arena: &str,
+    limit: usize,
+    base: Style,
+    color: bool,
+    indent: usize,
+) -> Vec<Line> {
     let limit = limit.max(1);
+    let first_width = atoms
+        .iter()
+        .find_map(|atom| match atom {
+            Atom::Text { start, end, .. } => display::units(&arena[*start..*end])
+                .next()
+                .map(|(_, width)| width),
+            _ => None,
+        })
+        .unwrap_or(0);
+    let indent = indent.min(limit.saturating_sub(first_width.max(1)));
     let mut builder = LineBuilder::new(base, color);
+    for _ in 0..indent {
+        builder.space();
+    }
     let mut pending_space = false;
     let mut index = 0;
     while index < atoms.len() {
@@ -576,7 +600,10 @@ pub fn wrap(atoms: &[Atom], arena: &str, limit: usize, base: Style, color: bool)
                         } else {
                             builder.newline();
                         }
-                    } else if builder.width > 0 && builder.width + word_width > limit {
+                    } else if builder.width > 0
+                        && builder.width + word_width > limit
+                        && !(builder.lines.is_empty() && builder.width == indent && indent > 0)
+                    {
                         builder.newline();
                     }
                     pending_space = false;
@@ -587,4 +614,27 @@ pub fn wrap(atoms: &[Atom], arena: &str, limit: usize, base: Style, color: bool)
         }
     }
     builder.finish()
+}
+
+#[cfg(test)]
+mod indent_regression_tests {
+    use super::*;
+    #[test]
+    fn narrow_wide_glyph_does_not_emit_blank_line_or_shift_annotations() {
+        let atoms = [
+            Atom::Navigation(Some(0)),
+            Atom::Anchor { start: 3, end: 5 },
+            Atom::Text {
+                start: 0,
+                end: 3,
+                width: 2,
+            },
+        ];
+        let lines = wrap_indented(&atoms, "界id", 2, Style::PLAIN, false, 2);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].text, "界");
+        assert_eq!(lines[0].anchors[0].1, 0);
+        assert_eq!(lines[0].navigation_starts[0].1, 0);
+        assert_eq!(lines[0].links[0].1, 0);
+    }
 }

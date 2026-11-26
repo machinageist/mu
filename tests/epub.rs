@@ -130,6 +130,131 @@ fn book_html() -> String {
     extract(&book(), Format::Epub).expect("readable book")
 }
 
+#[test]
+fn prose_indents_first_line_without_changing_other_blocks_or_navigation() {
+    let html = chapters_html(&[(
+        "one.xhtml",
+        "<html><body><h1>Heading</h1><p id='dest'>Alpha beta gamma delta epsilon zeta.</p><p style='text-indent: 0'>Unindented prose.</p><p style='text-indent: -1em'>Hanging prose.</p><ul><li><p>List prose.</p></li></ul><p><img src='missing.png' alt='Picture'/></p><p><a href='#dest'>Target link</a></p></body></html>",
+    )]);
+    let rendered = present_outlined(&html, Format::Epub, &Options::new(20, false));
+    assert!(
+        rendered
+            .text
+            .contains("  Alpha beta gamma\ndelta epsilon zeta."),
+        "{}",
+        rendered.text
+    );
+    assert!(
+        rendered.text.contains("\nUnindented prose."),
+        "{}",
+        rendered.text
+    );
+    assert!(
+        rendered.text.contains("\nHanging prose."),
+        "{}",
+        rendered.text
+    );
+    assert!(rendered.text.contains("• List prose."), "{}", rendered.text);
+    assert!(rendered.text.contains("\nPicture"), "{}", rendered.text);
+    let link = rendered
+        .links
+        .iter()
+        .find(|link| link.label == "Target link")
+        .unwrap();
+    assert_eq!(link.column, 2);
+    let target = rendered
+        .anchors
+        .iter()
+        .find(|anchor| anchor.id == link.target)
+        .unwrap();
+    assert_eq!(target.column, 2);
+    let interactive = mu::present_interactive(&html, Format::Epub, &Options::new(20, false));
+    assert_eq!(interactive.document, rendered);
+    let link_index = rendered
+        .links
+        .iter()
+        .position(|link| link.label == "Target link")
+        .unwrap();
+    let region = interactive
+        .link_regions
+        .iter()
+        .find(|region| region.link == link_index)
+        .unwrap();
+    assert_eq!(region.spans[0].start, 2);
+    assert_eq!(region.spans[0].end, 13);
+}
+
+#[test]
+fn image_fallback_indent_respects_links_styles_and_mixed_prose() {
+    let html = chapters_html(&[(
+        "one.xhtml",
+        "<p><a href='#target'><img src='missing.png' alt='Linked'/></a></p><p style='color: red'><img src='missing.png' alt='Styled'/></p><p style='text-indent: 1em'><img src='missing.png' alt='Explicit'/></p><p>Words <a href='#target'><img src='missing.png' alt='Mixed'/></a></p><p id='target'>Target</p>",
+    )]);
+    let rendered = present_outlined(&html, Format::Epub, &Options::new(40, false));
+    for expected in ["Linked", "Styled", "  Explicit", "  Words Mixed"] {
+        assert!(
+            rendered.text.lines().any(|line| line == expected),
+            "missing {expected:?} in {:?}",
+            rendered.text
+        );
+    }
+}
+
+#[test]
+fn hidden_only_paragraph_does_not_indent_the_following_unindented_prose() {
+    let rendered = present_outlined(
+        "<p><script>hidden</script></p><p style='text-indent: 0'>Heading</p>",
+        Format::Epub,
+        &Options::new(20, false),
+    );
+    assert!(
+        rendered.text.starts_with("Heading\n"),
+        "{:?}",
+        rendered.text
+    );
+}
+
+#[test]
+fn source_cannot_spoof_image_fallback() {
+    let rendered = present_outlined(
+        "<p><span data-mu-image-alt=''>Words</span></p>",
+        Format::Epub,
+        &Options::new(30, false),
+    );
+    assert!(rendered.text.starts_with("  Words"), "{:?}", rendered.text);
+    let html = chapters_html(&[("one.xhtml", "<p><img src='absent.png' alt='Missing'/></p>")]);
+    assert!(!html.contains("data-mu-image-alt"), "{html}");
+    assert!(html.contains("Missing"));
+}
+
+#[test]
+fn inline_indent_invalid_values_and_important_cascade() {
+    let rendered = present_outlined(
+        "<p style='text-indent:0bogus'>First</p><p style='text-indent:0 !important; text-indent:2em'>Second</p><p style='text-indent:0; text-indent: nonsense'>Third</p>",
+        Format::Epub,
+        &Options::new(30, false),
+    );
+    assert!(rendered.text.contains("  First"), "{:?}", rendered.text);
+    assert!(rendered.text.contains("\nSecond"), "{:?}", rendered.text);
+    assert!(rendered.text.contains("\nThird"), "{:?}", rendered.text);
+}
+
+#[test]
+fn odom_noindent_class_fallback_yields_to_explicit_inline_style() {
+    let rendered = present_outlined(
+        "<p class='noindent'>Opening</p><p class='noindent-c'>Centered</p><p class='noindent' style='text-indent: 1em'>Indented</p>",
+        Format::Epub,
+        &Options::new(30, false),
+    );
+    assert!(rendered.text.starts_with("Opening"), "{:?}", rendered.text);
+    assert!(rendered.text.contains("\nCentered"), "{:?}", rendered.text);
+    assert!(
+        rendered.text.contains("\n  Indented"),
+        "{:?}",
+        rendered.text
+    );
+}
+
 // Build an actual EPUB from named chapters; manifest hrefs stay entity-escaped XML.
 fn chapters_html(chapters: &[(&str, &str)]) -> String {
     let mut package = String::from("<package><manifest>");
@@ -220,8 +345,8 @@ fn chapters_render_in_spine_order() {
     assert_eq!(
         out,
         "The Sample Book\n═══════════════\n\nAda Writer\n\n\
-Beginnings\n══════════\n\nIt was a dark night. See the end.\n\n[image: A wide picture]\n\n\
-Endings\n═══════\n\nCoda\n────\n\nA lost picture\n\nMore at the site (https://example.org/).\n"
+Beginnings\n══════════\n\n  It was a dark night. See the end.\n\n[image: A wide picture]\n\n\
+Endings\n═══════\n\nCoda\n────\n\nA lost picture\n\n  More at the site (https://example.org/).\n"
     );
 }
 
@@ -308,9 +433,11 @@ fn zip_paths_fragments_and_chapter_tops_have_distinct_destinations() {
                 ("body", "First"),
             ] {
                 let anchor = linked_anchor(&rendered, label);
+                let line = rendered.text.lines().nth(anchor.line).unwrap();
+                assert_eq!(line.trim_start(), expected, "{label}, width {width}");
                 assert_eq!(
-                    rendered.text.lines().nth(anchor.line),
-                    Some(expected),
+                    anchor.column,
+                    line.len() - line.trim_start().len(),
                     "{label}, width {width}"
                 );
             }
@@ -657,6 +784,206 @@ fn images_are_inlined_and_drawn() {
     };
     let out = present(&html, Format::Epub, &options);
     assert!(out.contains(HALF_BLOCKS), "no picture drawn");
+}
+
+#[test]
+fn linked_standalone_image_draws_before_clickable_caption() {
+    let chapter = r#"<html><body><p><a href="two.xhtml#end"><img src="../images/wide.svg" alt="Linked illustration"/></a></p></body></html>"#;
+    let bytes = zip(&[
+        ("META-INF/container.xml", CONTAINER.as_bytes()),
+        ("OEBPS/content.opf", PACKAGE.as_bytes()),
+        ("OEBPS/text/one.xhtml", chapter.as_bytes()),
+        ("OEBPS/text/two.xhtml", CHAPTER_TWO.as_bytes()),
+        ("OEBPS/images/wide.svg", PICTURE),
+    ]);
+    let html = extract(&bytes, Format::Epub).unwrap();
+    let options = Options {
+        images: ImageOptions {
+            mode: ImageMode::Auto,
+            base: None,
+            cell: CellSize::default(),
+            protocol: Protocol::Kitty,
+            max_rows: None,
+        },
+        ..Options::new(30, true)
+    };
+    let rendered = mu::present_interactive(&html, Format::Epub, &options);
+    assert_eq!(rendered.images.len(), 1, "{:?}", rendered.document.text);
+    assert!(!rendered.images[0].raster.pixels.is_empty());
+    let (index, link) = rendered
+        .document
+        .links
+        .iter()
+        .enumerate()
+        .find(|(_, link)| link.label.contains("Linked illustration"))
+        .unwrap();
+    assert!(link.line >= rendered.images[0].line + rendered.images[0].rows);
+    assert!(
+        rendered
+            .document
+            .anchors
+            .iter()
+            .any(|anchor| anchor.id == link.target)
+    );
+    let region = rendered
+        .link_regions
+        .iter()
+        .find(|region| region.link == index)
+        .unwrap();
+    assert!(!region.spans.is_empty());
+    assert!(
+        region
+            .spans
+            .iter()
+            .all(|span| span.line >= rendered.images[0].line + rendered.images[0].rows)
+    );
+
+    let mut fallback = options.clone();
+    fallback.images.mode = ImageMode::Never;
+    let fallback = mu::present_interactive(&html, Format::Epub, &fallback);
+    assert!(fallback.images.is_empty());
+    let index = fallback
+        .document
+        .links
+        .iter()
+        .position(|link| link.label.contains("Linked illustration"))
+        .unwrap();
+    assert!(
+        fallback
+            .link_regions
+            .iter()
+            .any(|region| region.link == index && !region.spans.is_empty())
+    );
+}
+
+#[test]
+fn linked_image_anchor_targets_picture_not_caption() {
+    let chapter = r##"<html><body><p><a href="#picture">picture destination</a> <a href="#after">after destination</a></p><p><a href="two.xhtml#end" id="picture"><img src="../images/wide.svg" alt="Linked illustration"/><span id="after"></span></a></p><p>Following text</p></body></html>"##;
+    let bytes = zip(&[
+        ("META-INF/container.xml", CONTAINER.as_bytes()),
+        ("OEBPS/content.opf", PACKAGE.as_bytes()),
+        ("OEBPS/text/one.xhtml", chapter.as_bytes()),
+        ("OEBPS/text/two.xhtml", CHAPTER_TWO.as_bytes()),
+        ("OEBPS/images/wide.svg", PICTURE),
+    ]);
+    let html = extract(&bytes, Format::Epub).unwrap();
+    let mut options = Options {
+        images: ImageOptions {
+            mode: ImageMode::Auto,
+            base: None,
+            cell: CellSize::default(),
+            protocol: Protocol::Kitty,
+            max_rows: None,
+        },
+        ..Options::new(30, true)
+    };
+    let rendered = mu::present_interactive(&html, Format::Epub, &options);
+    let picture = linked_anchor(&rendered.document, "picture destination");
+    let after = linked_anchor(&rendered.document, "after destination");
+    assert_eq!(
+        (picture.line, picture.column),
+        (rendered.images[0].line, rendered.images[0].column)
+    );
+    assert!(after.line >= rendered.images[0].line + rendered.images[0].rows);
+    let caption = rendered
+        .document
+        .links
+        .iter()
+        .position(|link| link.label.contains("Linked illustration"))
+        .unwrap();
+    assert!(rendered.link_regions.iter().any(|region| {
+        region.link == caption
+            && !region.spans.is_empty()
+            && region
+                .spans
+                .iter()
+                .all(|span| span.line >= rendered.images[0].line + rendered.images[0].rows)
+    }));
+    options.images.mode = ImageMode::Never;
+    let fallback = mu::present_interactive(&html, Format::Epub, &options);
+    assert!(fallback.images.is_empty());
+    let picture = linked_anchor(&fallback.document, "picture destination");
+    let caption = fallback
+        .document
+        .links
+        .iter()
+        .position(|link| link.label.contains("Linked illustration"))
+        .unwrap();
+    assert_eq!(picture.line, fallback.document.links[caption].line);
+    assert!(
+        fallback
+            .link_regions
+            .iter()
+            .any(|region| region.link == caption && !region.spans.is_empty())
+    );
+}
+
+#[test]
+fn external_linked_image_draws_with_visible_url_when_osc_links_disabled() {
+    let chapter = r#"<html><body><p><a href="https://example.com/picture"><img src="../images/wide.svg" alt="External illustration"/></a></p></body></html>"#;
+    let bytes = zip(&[
+        ("META-INF/container.xml", CONTAINER.as_bytes()),
+        ("OEBPS/content.opf", PACKAGE.as_bytes()),
+        ("OEBPS/text/one.xhtml", chapter.as_bytes()),
+        ("OEBPS/text/two.xhtml", CHAPTER_TWO.as_bytes()),
+        ("OEBPS/images/wide.svg", PICTURE),
+    ]);
+    let html = extract(&bytes, Format::Epub).unwrap();
+    let options = Options {
+        images: ImageOptions {
+            mode: ImageMode::Auto,
+            protocol: Protocol::Kitty,
+            ..ImageOptions::default()
+        },
+        links: false,
+        ..Options::new(80, true)
+    };
+    let rendered = mu::present_interactive(&html, Format::Epub, &options);
+    assert_eq!(rendered.images.len(), 1, "{:?}", rendered.document.text);
+    assert!(rendered.document.text.contains("External illustration"));
+    assert!(
+        rendered
+            .document
+            .text
+            .contains("https://example.com/picture")
+    );
+
+    let mut no_images = options.clone();
+    no_images.images.mode = ImageMode::Never;
+    let fallback = mu::present_interactive(&html, Format::Epub, &no_images);
+    assert!(fallback.images.is_empty());
+    assert!(fallback.document.text.contains("External illustration"));
+    assert!(
+        fallback
+            .document
+            .text
+            .contains("https://example.com/picture")
+    );
+
+    let mut osc_links = options.clone();
+    osc_links.links = true;
+    let linked = mu::present_interactive(&html, Format::Epub, &osc_links);
+    assert_eq!(linked.images.len(), 1);
+    assert!(
+        linked
+            .document
+            .text
+            .contains("\x1b]8;;https://example.com/picture")
+    );
+
+    let mixed_chapter = chapter.replace("</a></p>", "</a> trailing text</p>");
+    let mixed_bytes = zip(&[
+        ("META-INF/container.xml", CONTAINER.as_bytes()),
+        ("OEBPS/content.opf", PACKAGE.as_bytes()),
+        ("OEBPS/text/one.xhtml", mixed_chapter.as_bytes()),
+        ("OEBPS/text/two.xhtml", CHAPTER_TWO.as_bytes()),
+        ("OEBPS/images/wide.svg", PICTURE),
+    ]);
+    let mixed_html = extract(&mixed_bytes, Format::Epub).unwrap();
+    let mixed = mu::present_interactive(&mixed_html, Format::Epub, &options);
+    assert!(mixed.images.is_empty());
+    assert!(mixed.document.text.contains("trailing text"));
+    assert!(mixed.document.text.contains("https://example.com/picture"));
 }
 
 #[test]

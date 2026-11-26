@@ -219,6 +219,7 @@ pub struct NavigationLink {
 pub(crate) enum DocumentEvent<'a> {
     Markup(Event<'a>),
     Anchor(String),
+    ProseIndent,
     ChapterStart,
     ChapterEnd,
 }
@@ -281,6 +282,8 @@ struct Renderer<'o> {
     anchor_ids: HashSet<String>,
     pending_anchors: Vec<String>,
     navigation: bool,
+    web_base: Option<String>,
+    web_mode: bool,
     navigation_links: Vec<NavigationLink>,
     link_spans: Vec<Vec<NavigationSpan>>,
     interactive: bool,
@@ -291,6 +294,7 @@ struct Renderer<'o> {
     counted_lines: usize,
     inline: Inline,
     inline_open: bool,
+    prose_indent: bool,
     containers: Vec<Container>,
     lists: Vec<List>,
     // Widest-number column counts for ordered lists, in the order they start
@@ -321,6 +325,7 @@ struct ImageSpan {
     start: usize,
     end: usize,
     open: bool,
+    link_fallback: Option<std::ops::Range<usize>>,
 }
 
 // Render a Markdown document into terminal-ready text
@@ -385,6 +390,116 @@ pub(crate) fn render_interactive_markup<'a>(
         capacity,
         false,
     )
+}
+
+// Do not let URL parsers repair controls, backslashes, malformed escapes or
+// credential-bearing authorities into a different actionable destination.
+fn safe_web_url(url: &str) -> Option<String> {
+    let encoded = hyperlink::destination(url)?;
+    let (scheme, rest) = encoded.split_once("://")?;
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return None;
+    }
+    if rest.split(['/', '?', '#']).next()?.contains('@') {
+        return None;
+    }
+    Some(encoded)
+}
+
+fn resolve_web_url(base: &str, reference: &str) -> Option<String> {
+    hyperlink::destination(&format!("https://validation.invalid/{reference}"))?;
+    // A colon in the first path segment denotes a scheme, including unsupported ones.
+    let first = reference.split(['/', '?', '#']).next()?;
+    let absolute = if first.contains(':') {
+        Some(safe_web_url(reference)?)
+    } else if reference.starts_with("//") {
+        let (scheme, _) = base.split_once("://")?;
+        Some(safe_web_url(&format!("{scheme}:{reference}"))?)
+    } else {
+        None
+    };
+    let (base, reference) = if let Some(absolute) = absolute.as_deref() {
+        let (_, rest) = absolute.split_once("://")?;
+        let end = absolute.len() - rest.len() + rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        (&absolute[..end], &absolute[end..])
+    } else {
+        (base, reference)
+    };
+    let (scheme, rest) = base.split_once("://")?;
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let origin = format!("{scheme}://{}", &rest[..authority_end]);
+    let base_tail = &rest[authority_end..];
+    let base_path = base_tail.split(['?', '#']).next().unwrap_or("");
+    let base_path = if base_path.is_empty() { "/" } else { base_path };
+    let (without_fragment, fragment) = reference
+        .split_once('#')
+        .map_or((reference, ""), |(a, _)| (a, &reference[a.len()..]));
+    let (path, query) = without_fragment
+        .split_once('?')
+        .map_or((without_fragment, ""), |(a, _)| {
+            (a, &without_fragment[a.len()..])
+        });
+    let query = if path.is_empty() && query.is_empty() && !without_fragment.contains('?') {
+        base_tail
+            .split('#')
+            .next()
+            .unwrap_or("")
+            .find('?')
+            .map_or("", |i| base_tail[i..].split('#').next().unwrap_or(""))
+    } else {
+        query
+    };
+    let merged = if path.is_empty() {
+        base_path.to_owned()
+    } else if path.starts_with('/') {
+        path.to_owned()
+    } else {
+        format!(
+            "{}{}",
+            &base_path[..base_path.rfind('/').unwrap_or(0) + 1],
+            path
+        )
+    };
+    let mut segments = Vec::new();
+    for segment in merged.split('/').skip(1) {
+        let dots = segment.to_ascii_lowercase().replace("%2e", ".");
+        match dots.as_str() {
+            "." => {}
+            ".." => {
+                segments.pop();
+            }
+            _ => segments.push(segment),
+        }
+    }
+    let mut normalized = format!("/{}", segments.join("/"));
+    let last = merged
+        .rsplit('/')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase()
+        .replace("%2e", ".");
+    if (last == "." || last == "..") && !normalized.ends_with('/') {
+        normalized.push('/');
+    }
+    safe_web_url(&format!("{origin}{normalized}{query}{fragment}"))
+}
+
+pub(crate) fn render_interactive_web<'a>(
+    events: impl IntoIterator<Item = DocumentEvent<'a>>,
+    options: &Options,
+    capacity: usize,
+    base: &str,
+    html_base: Option<&str>,
+) -> InteractiveRendered {
+    let mut renderer = Renderer::new(options, capacity);
+    renderer.interactive = true;
+    renderer.web_mode = true;
+    renderer.web_base = safe_web_url(base).and_then(|base| match html_base {
+        Some(reference) => resolve_web_url(&base, reference),
+        None => Some(base),
+    });
+    feed(&mut renderer, events);
+    renderer.finish_interactive()
 }
 
 pub(crate) fn render_interactive_markdown(input: &str, options: &Options) -> InteractiveRendered {
@@ -625,6 +740,8 @@ impl<'o> Renderer<'o> {
             anchor_ids: HashSet::new(),
             pending_anchors: Vec::new(),
             navigation: false,
+            web_base: None,
+            web_mode: false,
             navigation_links: Vec::new(),
             link_spans: Vec::new(),
             interactive: false,
@@ -634,6 +751,7 @@ impl<'o> Renderer<'o> {
             counted_lines: 0,
             inline: Inline::default(),
             inline_open: false,
+            prose_indent: false,
             containers: Vec::new(),
             lists: Vec::new(),
             list_digits: VecDeque::new(),
@@ -658,7 +776,9 @@ impl<'o> Renderer<'o> {
         let mut links = Vec::new();
         let mut link_regions = Vec::new();
         for (link, spans) in self.navigation_links.into_iter().zip(self.link_spans) {
-            if link.line != usize::MAX && self.anchor_ids.contains(&link.target) {
+            if link.line != usize::MAX
+                && (self.web_base.is_some() || self.anchor_ids.contains(&link.target))
+            {
                 link_regions.push(LinkRegion {
                     link: links.len(),
                     spans,
@@ -722,6 +842,7 @@ impl<'o> Renderer<'o> {
         match event {
             DocumentEvent::Markup(event) => self.event(event),
             DocumentEvent::Anchor(id) => self.anchor(id),
+            DocumentEvent::ProseIndent => self.prose_indent = true,
             DocumentEvent::ChapterStart | DocumentEvent::ChapterEnd => self.chapter_boundary(),
         }
     }
@@ -1001,6 +1122,11 @@ impl<'o> Renderer<'o> {
             return;
         }
         self.inline_open = false;
+        let indent = std::mem::take(&mut self.prose_indent)
+            && !self
+                .containers
+                .iter()
+                .any(|c| matches!(c.kind, ContainerKind::Item | ContainerKind::Definition));
         if self.draw_standalone_image() {
             self.inline.clear();
             self.images.clear();
@@ -1012,12 +1138,13 @@ impl<'o> Renderer<'o> {
             .iter()
             .any(|atom| matches!(atom, Atom::Text { .. }));
         if has_text {
-            let lines = wrap(
+            let lines = crate::inline::wrap_indented(
                 &self.inline.atoms,
                 &self.inline.arena,
                 self.avail(),
                 self.inline.base,
                 self.options.color,
+                if indent { 2 } else { 0 },
             );
             self.emit_lines(&lines);
         }
@@ -1518,7 +1645,11 @@ impl<'o> Renderer<'o> {
             .options
             .links
             .then(|| {
-                if matches!(link_type, LinkType::Email)
+                if self.web_mode {
+                    self.web_base
+                        .as_deref()
+                        .and_then(|base| resolve_web_url(base, url))
+                } else if matches!(link_type, LinkType::Email)
                     && !url
                         .get(..7)
                         .is_some_and(|scheme| scheme.eq_ignore_ascii_case("mailto:"))
@@ -1543,10 +1674,24 @@ impl<'o> Renderer<'o> {
                 });
                 self.link_spans.push(Vec::new());
                 index
+            })
+            .or_else(|| {
+                let target = resolve_web_url(self.web_base.as_deref()?, url)?;
+                let index = self.navigation_links.len();
+                self.navigation_links.push(NavigationLink {
+                    target,
+                    label: String::new(),
+                    line: usize::MAX,
+                    column: 0,
+                });
+                self.link_spans.push(Vec::new());
+                Some(index)
             });
-        let shown =
-            (target.is_none() && navigation.is_none() && !self_describing && !url.is_empty())
-                .then(|| url.to_owned());
+        let shown = (target.is_none()
+            && (!self.navigation || navigation.is_none())
+            && !self_describing
+            && !url.is_empty())
+        .then(|| url.to_owned());
         self.inline.link(target.as_deref());
         self.inline.navigate(navigation);
         self.link_urls.push(LinkState {
@@ -1580,12 +1725,19 @@ impl<'o> Renderer<'o> {
             .shown
             .or_else(|| empty_label.then_some(link.external).flatten());
         if let Some(url) = shown {
+            let fallback_start = self.inline.atoms.len();
             self.inline.space();
             self.inline.push_style(STYLE_URL);
             self.inline.word(URL_OPEN);
             self.inline.word(&url);
             self.inline.word(URL_CLOSE);
             self.inline.pop_style();
+            let fallback_end = self.inline.atoms.len();
+            for image in &mut self.images {
+                if !image.open && image.start >= link.start && image.end <= fallback_start {
+                    image.link_fallback = Some(fallback_start..fallback_end);
+                }
+            }
         }
         if let Some(parent) = self.link_urls.last() {
             self.inline.link(parent.external.as_deref());
@@ -1602,6 +1754,7 @@ impl<'o> Renderer<'o> {
             start: self.inline.atoms.len(),
             end: self.inline.atoms.len(),
             open: true,
+            link_fallback: None,
         });
         self.inline.push_style(STYLE_IMAGE);
         self.inline.word(IMAGE_OPEN);
@@ -1629,15 +1782,12 @@ impl<'o> Renderer<'o> {
 
     // Draw the block's only image as a picture with an alt caption, if it stands alone and loads
     fn draw_standalone_image(&mut self) -> bool {
-        // Keep a linked image's actionable alt text rather than losing its destination
-        if self
+        // Linked images keep their original inline atoms as an actionable caption.
+        let linked = self
             .inline
             .atoms
             .iter()
-            .any(|atom| matches!(atom, Atom::Link(Some(_)) | Atom::Navigation(Some(_))))
-        {
-            return false;
-        }
+            .any(|atom| matches!(atom, Atom::Link(Some(_)) | Atom::Navigation(Some(_))));
         let options = &self.options.images;
         if !self.options.color || options.mode == ImageMode::Never {
             return false;
@@ -1645,8 +1795,14 @@ impl<'o> Renderer<'o> {
         let [image] = self.images.as_slice() else {
             return false;
         };
+        let linked = linked || image.link_fallback.is_some();
         let alone = self.inline.atoms.iter().enumerate().all(|(index, atom)| {
-            !matches!(atom, Atom::Text { .. }) || (image.start..image.end).contains(&index)
+            !matches!(atom, Atom::Text { .. })
+                || (image.start..image.end).contains(&index)
+                || image
+                    .link_fallback
+                    .as_ref()
+                    .is_some_and(|range| range.contains(&index))
         });
         if !alone || image.open {
             return false;
@@ -1687,12 +1843,18 @@ impl<'o> Renderer<'o> {
                 }),
             });
         }
+        // Anchors through the image belong to the picture, even when its inline
+        // atoms are retained for a clickable caption. Later anchors stay inline.
         self.defer_inline_anchors(image_end);
         for line in lines {
             self.bind_pending_anchors(self.gutter_width());
             self.line_prefix();
             self.out.push_str(&line);
             self.out.push('\n');
+        }
+        if linked {
+            // The ordinary inline path retains hyperlink state and hit regions.
+            return false;
         }
         if !alt.is_empty() {
             let mut caption = Inline::default();

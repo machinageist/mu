@@ -107,7 +107,10 @@ fn prefixed_xhtml_chapter_links_retain_blocks_and_exact_destinations() {
                         ..Options::new(width, color)
                     },
                 );
-                assert_eq!(strip_sgr(&rendered.text), "PREFIX_LINK\n\nDESTINATION\n");
+                assert_eq!(
+                    strip_sgr(&rendered.text),
+                    "  PREFIX_LINK\n\n  DESTINATION\n"
+                );
                 assert_eq!(rendered.links.len(), 1);
                 let link = &rendered.links[0];
                 assert_eq!(link.label, "PREFIX_LINK");
@@ -118,7 +121,7 @@ fn prefixed_xhtml_chapter_links_retain_blocks_and_exact_destinations() {
                     .expect("prefixed XHTML link resolves to its own chapter destination");
                 assert_eq!(
                     strip_sgr(rendered.text.lines().nth(anchor.line).unwrap()),
-                    "DESTINATION"
+                    "  DESTINATION"
                 );
                 assert_ne!(anchor.id, "dest", "chapter IDs remain scoped");
             }
@@ -177,10 +180,10 @@ fn namespace_bindings_are_scoped_and_foreign_names_do_not_become_html_links_or_i
                     ]
                 );
                 for (label, expected) in [
-                    ("RESTORED_PREFIX", "FIRST_DESTINATION"),
-                    ("AFTER_SHADOW", "FIRST_DESTINATION"),
-                    ("LOCAL_DECLARATION", "SECOND_DESTINATION"),
-                    ("OTHER_CHAPTER", "SECOND_DESTINATION"),
+                    ("RESTORED_PREFIX", "  FIRST_DESTINATION"),
+                    ("AFTER_SHADOW", "  FIRST_DESTINATION"),
+                    ("LOCAL_DECLARATION", "  SECOND_DESTINATION"),
+                    ("OTHER_CHAPTER", "  SECOND_DESTINATION"),
                     ("PICTURE_LINK", "[image: REAL_IMAGE]"),
                 ] {
                     let link = rendered
@@ -253,7 +256,7 @@ fn prefixed_hidden_subtrees_cannot_supply_headings_anchors_or_namespace_changes(
                         .find(|anchor| anchor.id == link.target)
                         .unwrap();
                     let expected = if link.label == "DEST_LINK" {
-                        "VISIBLE_DESTINATION"
+                        "  VISIBLE_DESTINATION"
                     } else {
                         "Clean"
                     };
@@ -280,7 +283,7 @@ fn prefixed_templates_do_not_close_visible_ancestors_or_expose_hidden_headings()
         "<h:html xmlns:h='http://www.w3.org/1999/xhtml'><h:body><h:h1>Visible<h:template></h:h1><h:h2>HIDDEN</h:h2></h:template> title</h:h1><h:p>Body</h:p></h:body></h:html>",
     )]);
     let rendered = present_outlined(&html, Format::Epub, &Options::new(60, false));
-    assert_eq!(rendered.text, "Visible title\n═════════════\n\nBody\n");
+    assert_eq!(rendered.text, "Visible title\n═════════════\n\n  Body\n");
     assert_eq!(rendered.headings.len(), 1);
     assert_eq!(rendered.headings[0].text, "Visible title");
 }
@@ -292,7 +295,7 @@ fn unprefixed_mixed_case_chapters_keep_legacy_html_hidden_content_behavior() {
         "<HTML><HEAD><TITLE>HIDDEN HEAD</title></head><BODY><SCRIPT>HIDDEN SCRIPT</script><TEMPLATE><H1>HIDDEN HEADING</h1></template><H2>Visible</h2><P>Body</p></body></html>",
     )]);
     let rendered = present_outlined(&html, Format::Epub, &Options::new(60, false));
-    assert_eq!(rendered.text, "Visible\n───────\n\nBody\n");
+    assert_eq!(rendered.text, "Visible\n───────\n\n  Body\n");
     assert_eq!(rendered.headings.len(), 1);
     assert_eq!(rendered.headings[0].text, "Visible");
 }
@@ -312,7 +315,12 @@ fn empty_heading_and_decorative_links_do_not_create_outline_text() {
                         ..Options::new(60, color)
                     },
                 );
-                assert_eq!(strip_sgr(&rendered.text), "Title\n─────\n\nBody\n");
+                let expected = if format == Format::Epub {
+                    "Title\n─────\n\n  Body\n"
+                } else {
+                    "Title\n─────\n\nBody\n"
+                };
+                assert_eq!(strip_sgr(&rendered.text), expected);
                 assert_eq!(rendered.headings.len(), 1);
                 assert_eq!(rendered.headings[0].text, "Title");
                 assert!(rendered.links.is_empty());
@@ -474,7 +482,7 @@ fn hidden_foreign_element_ids_cannot_resolve_to_unrelated_visible_text() {
             .unwrap();
         assert_eq!(
             rendered.text.lines().nth(anchor.line).unwrap(),
-            "Visible destination"
+            "  Visible destination"
         );
     }
 }

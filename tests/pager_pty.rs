@@ -1506,3 +1506,324 @@ fn split_utf8_and_oversized_escape_sequences_do_not_become_wrong_keys() {
     pty.send(b"q");
     assert_eq!(pty.exit_code(), Some(0));
 }
+
+// Loopback-only HTTP fixture: records the actual request headers seen by the server.
+struct WebServer {
+    address: std::net::SocketAddr,
+    requests: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl WebServer {
+    fn new(target: &'static str) -> Self {
+        use std::sync::{Arc, Mutex, atomic::AtomicBool};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = listener.local_addr().unwrap();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (record, done) = (Arc::clone(&requests), Arc::clone(&stop));
+        let thread = std::thread::spawn(move || {
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                let (mut stream, _) = match listener.accept() {
+                    Ok(pair) => pair,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                        continue;
+                    }
+                    Err(error) => panic!("accept: {error}"),
+                };
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut request = Vec::new();
+                let mut buf = [0; 1024];
+                while !request.ends_with(b"\r\n\r\n") && request.len() < 16384 {
+                    match stream.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => request.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let request = String::from_utf8_lossy(&request).into_owned();
+                let path = request.split_whitespace().nth(1).unwrap_or("").to_owned();
+                record.lock().unwrap().push(request);
+                if path == "/status" {
+                    let body = "<html><body><h1>ERROR PAGE</h1></body></html>";
+                    let response = format!(
+                        "HTTP/1.1 404 Not Found\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(response.as_bytes());
+                    continue;
+                }
+                if path == "/fail" {
+                    continue;
+                }
+                if path == "/redirect" {
+                    let response = format!(
+                        "HTTP/1.1 302 Found\r\nLocation: http://user:password@{address}/secret\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    );
+                    let _ = stream.write_all(response.as_bytes());
+                    continue;
+                }
+                if path == "/fragment-redirect" {
+                    let response = "HTTP/1.1 302 Found\r\nLocation: /next#mark\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    let _ = stream.write_all(response.as_bytes());
+                    continue;
+                }
+                let page = if path == "/" {
+                    format!(
+                        "<html><body><h1>ORIGIN PAGE</h1>{}<p><a href=\"{target}\">FOLLOW TARGET</a></p>{}</body></html>",
+                        "<p>filler line</p>".repeat(5),
+                        "<p>later filler</p>".repeat(18)
+                    )
+                } else {
+                    format!(
+                        "<html><body><h1>DESTINATION PAGE</h1>{}<h2 id=\"mark\">FRAGMENT DESTINATION</h2>{}</body></html>",
+                        "<p>before fragment</p>".repeat(20),
+                        "<p>after fragment</p>".repeat(20)
+                    )
+                };
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    page.len(),
+                    page
+                );
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        Self {
+            address,
+            requests,
+            stop,
+            thread: Some(thread),
+        }
+    }
+    fn url(&self) -> String {
+        format!("http://{}/", self.address)
+    }
+    fn requests(&self) -> Vec<String> {
+        self.requests.lock().unwrap().clone()
+    }
+}
+impl Drop for WebServer {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.thread.take().unwrap().join().unwrap();
+    }
+}
+
+fn web_pty(server: &WebServer, args: &[&str]) -> Pty {
+    let mut options = vec!["--links=never", "--color=never", "--images=never"];
+    options.extend_from_slice(args);
+    Pty::spawn_options(
+        &server.url(),
+        12,
+        100,
+        &options,
+        &[("NO_PROXY", "*"), ("no_proxy", "*")],
+    )
+}
+
+#[test]
+fn web_keyboard_follow_back_restores_scrolled_view_without_refetch() {
+    let server = WebServer::new("/next");
+    let mut pty = web_pty(&server, &[]);
+    pty.wait_for("ORIGIN PAGE");
+    pty.send(b"jjj");
+    pty.wait_for("FOLLOW TARGET");
+    pty.send(b"\t");
+    pty.wait_for("Enter follow");
+    let departure = body(&pty.latest_frame());
+    assert!(
+        !departure.contains("ORIGIN PAGE"),
+        "must test a scrolled viewport: {departure:?}"
+    );
+    pty.send(b"\r");
+    pty.wait_for("Backspace back");
+    pty.send(b"\x7f");
+    pty.wait_for("FOLLOW TARGET");
+    assert_eq!(body(&pty.latest_frame()), departure);
+    assert_eq!(
+        server.requests().len(),
+        2,
+        "Back must not repeat the initial request"
+    );
+}
+
+#[test]
+fn web_mouse_follows_link() {
+    let server = WebServer::new("/next");
+    let mut pty = web_pty(&server, &[]);
+    pty.wait_for("ORIGIN PAGE");
+    pty.send(b"jjj");
+    pty.wait_for("FOLLOW TARGET");
+    let (row, column) = screen_position(&pty.latest_frame(), "FOLLOW TARGET");
+    pty.send(format!("\x1b[<0;{};{}M", column + 2, row + 1).as_bytes());
+    pty.wait_for("DESTINATION PAGE");
+    assert_eq!(server.requests().len(), 2);
+}
+
+#[test]
+fn web_failed_fetch_retains_page_and_viewport() {
+    let server = WebServer::new("/fail");
+    let mut pty = web_pty(&server, &[]);
+    pty.wait_for("ORIGIN PAGE");
+    pty.send(b"jjj");
+    pty.wait_for("FOLLOW TARGET");
+    pty.send(b"\t");
+    pty.wait_for("Enter follow");
+    let departure = body(&pty.latest_frame());
+    pty.send(b"\r");
+    pty.wait_for("Navigation failed");
+    assert_eq!(body(&pty.latest_frame()), departure);
+    assert_eq!(server.requests().len(), 2);
+}
+
+#[test]
+fn web_follow_uses_fresh_get_without_initial_credentials_or_headers() {
+    let server = WebServer::new("/next");
+    let mut pty = web_pty(
+        &server,
+        &[
+            "-H",
+            "Authorization: Bearer private-token",
+            "-H",
+            "X-Private: secret-value",
+        ],
+    );
+    pty.wait_for("ORIGIN PAGE");
+    pty.send(b"jjj");
+    pty.wait_for("FOLLOW TARGET");
+    pty.send(b"\t");
+    pty.wait_for("Enter follow");
+    pty.send(b"\r");
+    pty.wait_for("DESTINATION PAGE");
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2);
+    let initial = requests[0].to_ascii_lowercase();
+    let follow = requests[1].to_ascii_lowercase();
+    assert!(
+        initial.contains("authorization: bearer private-token")
+            && initial.contains("x-private: secret-value"),
+        "initial request did not contain test credentials: {initial:?}"
+    );
+    assert!(follow.starts_with("get /next "), "{follow:?}");
+    assert!(
+        !follow.contains("authorization:") && !follow.contains("x-private:"),
+        "credentials leaked: {follow:?}"
+    );
+}
+
+#[test]
+fn web_redirect_to_url_with_credentials_is_not_contacted() {
+    let server = WebServer::new("/redirect");
+    let mut pty = web_pty(&server, &[]);
+    pty.wait_for("ORIGIN PAGE");
+    pty.send(b"jjj");
+    pty.wait_for("FOLLOW TARGET");
+    pty.send(b"\t");
+    pty.wait_for("Enter follow");
+    let departure = body(&pty.latest_frame());
+    pty.send(b"\r");
+    pty.wait_for("Navigation failed");
+    assert_eq!(body(&pty.latest_frame()), departure);
+    let requests = server.requests();
+    assert_eq!(
+        requests.len(),
+        2,
+        "credentialed redirect must not be contacted: {requests:?}"
+    );
+}
+
+#[test]
+fn web_cross_page_fragment_jumps_to_anchor() {
+    let server = WebServer::new("/next#mark");
+    let mut pty = web_pty(&server, &[]);
+    pty.wait_for("ORIGIN PAGE");
+    pty.send(b"\t");
+    pty.wait_for("Enter follow");
+    pty.send(b"\r");
+    pty.wait_for("FRAGMENT DESTINATION");
+    assert!(!body(&pty.latest_frame()).contains("DESTINATION PAGE"));
+}
+
+#[test]
+fn web_redirect_fragment_jumps_to_effective_anchor() {
+    let server = WebServer::new("/fragment-redirect");
+    let mut pty = web_pty(&server, &[]);
+    pty.wait_for("ORIGIN PAGE");
+    pty.send(b"\t");
+    pty.wait_for("Enter follow");
+    pty.send(b"\r");
+    pty.wait_for("FRAGMENT DESTINATION");
+    assert_eq!(server.requests().len(), 3);
+}
+
+#[test]
+fn web_initial_http_error_exits_failure_after_pager() {
+    let server = WebServer::new("/next");
+    let url = format!("{}status", server.url());
+    let mut pty = Pty::spawn_options(
+        &url,
+        12,
+        100,
+        &["--links=never", "--color=never", "--images=never"],
+        &[("NO_PROXY", "*"), ("no_proxy", "*")],
+    );
+    pty.wait_for("ERROR PAGE");
+    pty.send(b"q");
+    assert_eq!(pty.exit_code(), Some(1));
+}
+
+#[test]
+fn web_empty_fragment_returns_to_top_and_back_restores_view() {
+    let server = WebServer::new("#");
+    let mut pty = web_pty(&server, &[]);
+    pty.wait_for("ORIGIN PAGE");
+    pty.send(b"jjj");
+    pty.wait_for("FOLLOW TARGET");
+    pty.send(b"\t");
+    pty.wait_for("Enter follow");
+    let departure = body(&pty.latest_frame());
+    assert!(!departure.contains("ORIGIN PAGE"));
+    pty.send(b"\r");
+    pty.wait_for("ORIGIN PAGE");
+    pty.send(b"\x7f");
+    pty.wait_for("FOLLOW TARGET");
+    assert_eq!(body(&pty.latest_frame()), departure);
+    assert_eq!(server.requests().len(), 1);
+}
+
+#[test]
+fn web_same_page_fragment_does_not_refetch() {
+    let server = WebServer::new("#mark");
+    let mut pty = web_pty(&server, &[]);
+    pty.wait_for("ORIGIN PAGE");
+    pty.send(b"\t");
+    pty.wait_for("Enter follow");
+    let departure = body(&pty.latest_frame());
+    pty.send(b"\r");
+    pty.wait_for("FOLLOW TARGET");
+    assert_eq!(body(&pty.latest_frame()), departure);
+    assert_eq!(server.requests().len(), 1);
+}
+
+#[test]
+fn web_back_after_resize_preserves_current_layout() {
+    let server = WebServer::new("/next");
+    let mut pty = web_pty(&server, &[]);
+    pty.wait_for("ORIGIN PAGE");
+    pty.resize(12, 45);
+    pty.wait_for("1-11/50");
+    pty.send(b"\t");
+    pty.wait_for("Enter follow");
+    let departure = body(&pty.latest_frame());
+    pty.send(b"\r");
+    pty.wait_for("DESTINATION PAGE");
+    pty.send(b"\x7f");
+    pty.wait_for("FOLLOW TARGET");
+    assert_eq!(body(&pty.latest_frame()), departure);
+}

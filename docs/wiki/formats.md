@@ -89,7 +89,7 @@ Each document format is translated into the same block and inline structure as M
 
 Every document format records its headings, which feed the pager's [outline](/wiki/pager#outline) and `--toc`.
 
-Semantic links in documents share [the OSC 8 policy](/wiki/usage#links): eligible absolute HTTP(S)/mailto destinations can make labels clickable without printed URL suffixes; otherwise the printed fallback remains. Source, code and data URLs are not auto-linkified. EPUB internal chapter links instead use [pager keyboard navigation](/wiki/pager#chapter-links).
+Semantic links in documents share [the OSC 8 policy](/wiki/usage#links): eligible absolute HTTP(S)/mailto destinations can make labels clickable without printed URL suffixes; otherwise the printed fallback remains. Source, code and data URLs are not auto-linkified. EPUB internal chapter links and links on URL-input pages also use [pager navigation](/wiki/pager#chapter-links).
 
 ## Data formats {#data}
 
@@ -132,6 +132,7 @@ That's the output for a plist that arrived on one line. Binary plists (`bplist00
 
 Source files are shown line for line as written. Without this, a `.c` or `.py` file would fall back to Markdown, which joins lines and reads `*` and `_` as emphasis.
 
+- Exact shell startup basenames `.bashrc`, `.bash_profile`, `.bash_login`, `.bash_logout`, `.profile`, `.zshrc`, `.zprofile`, `.zshenv`, `.zlogin` and `.zlogout` are detected as shell source; `-f` overrides detection.
 - Over 80 extensions are recognised: the C family, Rust, Go, Python, Ruby, JavaScript and TypeScript, CSS, JVM and .NET languages, shell scripts, SQL, diffs, and config such as `.ini` and `.conf`.
 - A piped script that starts with `#!` is recognised by that line.
 - `-f code`, or `-f text`, shows any input this way.
@@ -172,10 +173,11 @@ A book (`.epub`) reads as one document, in the order its spine gives:
 
 - The book's title is the first heading, and its authors follow in italics.
 - Each chapter's body goes through the [HTML presenter](#documents), so headings, lists, tables, quotes and code look as they do for HTML. Chapter headings fill the [outline](/wiki/pager#outline).
-- Pictures are taken from the book and drawn like any other [image](/wiki/images), or show their alt text with `--images never`. A picture missing from the book shows its alt text. Cover pages built from an SVG `<image>` are drawn too.
+- Pictures are taken from the book and drawn like any other [image](/wiki/images), or show their alt text with `--images never`. A picture missing from the book shows its alt text. Cover pages built from an SVG `<image>` are drawn too. Standalone linked pictures are drawn on their own lines, with their linked labels following them.
+- Prose paragraphs receive a two-column first-line indent. Recognized inline zero or negative `text-indent`, or one with `hanging`, suppresses it; when there is no recognized inline declaration, `noindent` and `noindent-c` classes are a heuristic. Stylesheets and a CSS cascade are not supported.
 - Links to other places in the book show their labels, without ZIP paths or generated anchor IDs. In the pager, `Tab` / `Shift-Tab` select them, `Enter` follows and `Backspace` returns, independently of OSC 8 and color, including `--links never`. For short books, use `--paging always`.
 - Relative chapter paths resolve within readable spine chapters; fragment-only links stay in their own chapter. IDs are chapter-scoped, so the same fragment name in two chapters does not collide. Destinations track rendered output lines through reflow. Missing chapters, missing or hidden fragments and other unresolved targets remain readable but non-jumpable.
-- Internal navigation uses no external opener or network access, and does not fabricate file URIs for ZIP members. Terminal-emulator mouse clicks apply to external OSC 8 links, not chapter jumps. Links that leave the book (`http`, `https`, `mailto`) follow [the normal hyperlink policy](/wiki/usage#links), including printed URL fallback.
+- Internal navigation uses no external opener or network access, and does not fabricate file URIs for ZIP members. A plain left-click on a chapter-link label also jumps within the pager. Links that leave the book (`http`, `https`, `mailto`) follow [the normal hyperlink policy](/wiki/usage#links), including printed URL fallback.
 - The zip is read with limits: at most 10,000 entries, 64 MB per entry and 256 MB in all. Zip64, encrypted and multi-disk archives are refused. A broken book fails with `mu: FILE: not a readable EPUB: <reason>` and exit code 1.
 
 Apple Books keeps books as unpacked folders. Zip one first, `mimetype` first and stored: `cd Book.epub && zip -X0 ../book.epub mimetype && zip -Xr ../book.epub . -x mimetype`.

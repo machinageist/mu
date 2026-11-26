@@ -87,8 +87,8 @@ pub(crate) fn fit(
 
 // Resample to exactly width x height with area averaging
 //
-// Each output pixel averages the whole source pixels in its box, in premultiplied space
-// so transparent pixels add no colour; upscaling degrades to nearest neighbour
+// Each output pixel averages source coverage in premultiplied space, including
+// fractional edge pixels, so transparent pixels add no colour.
 pub(crate) fn resize(image: &Rgba, width: u32, height: u32) -> Rgba {
     if width == image.width && height == image.height {
         return image.clone();
@@ -101,26 +101,48 @@ pub(crate) fn resize(image: &Rgba, width: u32, height: u32) -> Rgba {
             pixels: vec![0; out_len],
         };
     }
+    if width != 0
+        && height != 0
+        && image.width.is_multiple_of(width)
+        && image.height.is_multiple_of(height)
+    {
+        return resize_integral(image, width, height);
+    }
     let source_width = image.width as usize;
     let col_spans = spans(image.width, width);
     let row_spans = spans(image.height, height);
+    // Horizontal overlap is identical for every source row. Compute it once,
+    // then apply the vertical overlap to each row's accumulated channels.
+    let col_weights: Vec<Vec<u64>> = col_spans
+        .iter()
+        .enumerate()
+        .map(|(out_x, &(left, right))| {
+            (left..right)
+                .map(|x| overlap(x, out_x, image.width, width))
+                .collect()
+        })
+        .collect();
     let mut pixels = Vec::with_capacity(out_len);
-    for &(top, bottom) in &row_spans {
-        for &(left, right) in &col_spans {
-            // Sum premultiplied colour and alpha over the box
+    for (out_y, &(top, bottom)) in row_spans.iter().enumerate() {
+        for (&(left, right), weights) in col_spans.iter().zip(&col_weights) {
             let mut sums = [0u64; 4];
             for y in top..bottom {
+                let wy = overlap(y, out_y, image.height, height);
                 let row =
                     &image.pixels[(y * source_width + left) * 4..(y * source_width + right) * 4];
-                for pixel in row.as_chunks::<4>().0 {
-                    let alpha = u64::from(pixel[3]);
-                    sums[0] += u64::from(pixel[0]) * alpha;
-                    sums[1] += u64::from(pixel[1]) * alpha;
-                    sums[2] += u64::from(pixel[2]) * alpha;
-                    sums[3] += alpha;
+                let mut row_sums = [0u64; 4];
+                for (pixel, &weight) in row.as_chunks::<4>().0.iter().zip(weights) {
+                    let alpha = u64::from(pixel[3]) * weight;
+                    row_sums[0] += u64::from(pixel[0]) * alpha;
+                    row_sums[1] += u64::from(pixel[1]) * alpha;
+                    row_sums[2] += u64::from(pixel[2]) * alpha;
+                    row_sums[3] += alpha;
+                }
+                for c in 0..4 {
+                    sums[c] += row_sums[c] * wy;
                 }
             }
-            let count = ((bottom - top) * (right - left)) as u64;
+            let count = u64::from(image.width) * u64::from(image.height);
             // Back to straight alpha, rounded to nearest
             for channel in &sums[..3] {
                 let value = (channel + sums[3] / 2).checked_div(sums[3]).unwrap_or(0);
@@ -136,17 +158,56 @@ pub(crate) fn resize(image: &Rgba, width: u32, height: u32) -> Rgba {
     }
 }
 
-// Split source pixels into one non-empty span per target pixel
+fn resize_integral(image: &Rgba, width: u32, height: u32) -> Rgba {
+    let sx = (image.width / width) as usize;
+    let sy = (image.height / height) as usize;
+    let mut pixels = Vec::with_capacity(width as usize * height as usize * 4);
+    for y in 0..height as usize {
+        for x in 0..width as usize {
+            let mut sums = [0u64; 4];
+            for row in y * sy..(y + 1) * sy {
+                let start = (row * image.width as usize + x * sx) * 4;
+                for pixel in image.pixels[start..start + sx * 4].as_chunks::<4>().0 {
+                    let alpha = u64::from(pixel[3]);
+                    for c in 0..3 {
+                        sums[c] += u64::from(pixel[c]) * alpha;
+                    }
+                    sums[3] += alpha;
+                }
+            }
+            for channel in &sums[..3] {
+                pixels.push((channel + sums[3] / 2).checked_div(sums[3]).unwrap_or(0) as u8);
+            }
+            let count = (sx * sy) as u64;
+            pixels.push(((sums[3] + count / 2) / count) as u8);
+        }
+    }
+    Rgba {
+        width,
+        height,
+        pixels,
+    }
+}
+
+// Source pixels intersecting each target pixel, in coordinates scaled by target.
 fn spans(source: u32, target: u32) -> Vec<(usize, usize)> {
     let source = u64::from(source);
     let target = u64::from(target);
     (0..target)
         .map(|index| {
             let start = index * source / target;
-            let end = ((index + 1) * source / target).max(start + 1);
+            let end = ((index + 1) * source).div_ceil(target);
             (start as usize, end as usize)
         })
         .collect()
+}
+
+fn overlap(source_index: usize, target_index: usize, source: u32, target: u32) -> u64 {
+    let pixel_start = source_index as u64 * u64::from(target);
+    let box_start = target_index as u64 * u64::from(source);
+    let pixel_end = pixel_start + u64::from(target);
+    let box_end = box_start + u64::from(source);
+    pixel_end.min(box_end) - pixel_start.max(box_start)
 }
 
 // Colour state of the terminal pen, so repeated SGR can be skipped
@@ -383,6 +444,93 @@ mod tests {
                 "{width}x{height} -> {cols}x{rows} at {geometry:?}: {error} > {bound}"
             );
         }
+    }
+
+    #[test]
+    fn fractional_resize_matches_per_pixel_reference() {
+        for (sw, sh, dw, dh) in [
+            (7, 5, 3, 2),
+            (3, 2, 7, 5),
+            (7, 3, 4, 6),
+            (1, 5, 3, 2),
+            (9, 8, 4, 3),
+        ] {
+            let source = Rgba {
+                width: sw,
+                height: sh,
+                pixels: (0..sw * sh * 4)
+                    .map(|i| (i.wrapping_mul(73) ^ (i / 7)) as u8)
+                    .collect(),
+            };
+            let mut expected = Vec::new();
+            for oy in 0..dh as usize {
+                for ox in 0..dw as usize {
+                    let mut sums = [0u64; 4];
+                    for y in 0..sh as usize {
+                        for x in 0..sw as usize {
+                            // Intersection via saturating subtraction also handles non-intersecting pixels.
+                            let wx = ((x as u64 + 1) * dw as u64)
+                                .min((ox as u64 + 1) * sw as u64)
+                                .saturating_sub((x as u64 * dw as u64).max(ox as u64 * sw as u64));
+                            let wy = ((y as u64 + 1) * dh as u64)
+                                .min((oy as u64 + 1) * sh as u64)
+                                .saturating_sub((y as u64 * dh as u64).max(oy as u64 * sh as u64));
+                            let pixel = &source.pixels[(y * sw as usize + x) * 4..][..4];
+                            let alpha = u64::from(pixel[3]) * wx * wy;
+                            for c in 0..3 {
+                                sums[c] += u64::from(pixel[c]) * alpha;
+                            }
+                            sums[3] += alpha;
+                        }
+                    }
+                    for c in 0..3 {
+                        expected
+                            .push((sums[c] + sums[3] / 2).checked_div(sums[3]).unwrap_or(0) as u8);
+                    }
+                    let area = u64::from(sw) * u64::from(sh);
+                    expected.push(((sums[3] + area / 2) / area) as u8);
+                }
+            }
+            assert_eq!(
+                resize(&source, dw, dh).pixels,
+                expected,
+                "{sw}x{sh} -> {dw}x{dh}"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "manual release-mode performance measurement"]
+    fn resize_non_integral_performance() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        let source = Rgba {
+            width: 4000,
+            height: 3000,
+            pixels: (0..4000 * 3000 * 4).map(|i| (i * 37) as u8).collect(),
+        };
+        black_box(resize(black_box(&source), 199, 100));
+        let mut times = Vec::new();
+        for _ in 0..7 {
+            let start = Instant::now();
+            black_box(resize(black_box(&source), 199, 100));
+            times.push(start.elapsed());
+        }
+        times.sort();
+        eprintln!(
+            "4000x3000 -> 199x100 median: {:?}; samples: {:?}",
+            times[3], times
+        );
+    }
+
+    #[test]
+    fn resize_fractional_boxes_preserve_symmetric_thin_line() {
+        let source = image(&[&[RED, BLUE, RED]]);
+        assert_eq!(
+            resize(&source, 2, 1),
+            image(&[&[[170, 0, 85, 255], [170, 0, 85, 255]]])
+        );
     }
 
     #[test]

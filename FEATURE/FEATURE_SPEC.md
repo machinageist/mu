@@ -52,6 +52,8 @@ Tables (CSV and TSV) go through the same table engine as Markdown tables:
 - Columns shrink no narrower than 10 (or their natural width). Beyond that the table overflows, which the pager scrolls sideways.
 
 EPUB books are read in-process:
+
+- Prose paragraphs have a two-column first-line indent. A recognized inline zero or negative `text-indent`, or one with `hanging`, suppresses it; absent a recognized inline declaration, `noindent` and `noindent-c` classes are heuristics. This is not a CSS cascade or stylesheet implementation.
 - `META-INF/container.xml` names the package, whose spine gives the reading order. The package's title and creators head the document.
 - Each XHTML spine item's body is joined into one HTML document for the HTML presenter. Namespace aliases are resolved in chapter scope before extracting the body; foreign names do not become HTML links/images, and hidden/raw subtrees stay inert across namespace boundaries. Recovered unclosed elements are closed within their chapter before joining, so malformed markup cannot swallow a later chapter's boundary. Other or missing items are skipped.
 - CDATA remains literal text in chapters and package metadata. Processing instructions and complete declarations, including quoted/internal-subset content, are not rendered as HTML actions. Hidden elements expose neither text nor destinations.
@@ -77,12 +79,14 @@ PDF goes through `pdftotext -layout -enc UTF-8 - -`, with no shell:
 
 `tests/sniff.rs` pins every fixture to its format. A sniffing change must keep it green.
 
+Common shell startup filenames (`.bashrc`, `.bash_profile`, `.bash_login`, `.bash_logout`, `.profile`, `.zshrc`, `.zprofile`, `.zshenv`, `.zlogin`, `.zlogout`) are detected by exact basename as shell source; an explicit format overrides detection.
+
 ## Links
 
 - `--links auto|always|never`, default `auto`, controls external OSC 8 hyperlinks, separately from SGR color and images. `never` emits no OSC 8. `always` explicitly enables them even with `--color never`, nonempty `NO_COLOR`, non-terminal stdout or an unknown environment.
 - Auto requires terminal stdout, resolved color enabled and a recognized environment: exact `TERM` values `xterm-kitty` or `xterm-ghostty`; exact `TERM_PROGRAM` values `iTerm.app`, `WezTerm` or `ghostty`; or a nonempty digits-only `VTE_VERSION` parsing as `u32` and at least `5000`. A set `TMUX` or `STY`, `TERM=dumb`, or a `TERM` beginning with `screen` or `tmux` disables auto regardless of other markers. Unknown environments fall back. This is a conservative heuristic: no capability handshake, terminal queries or detector subprocesses.
 - Only semantic document links with validated absolute `http`, `https` or `mailto` destinations can emit OSC 8. A usable hyperlink shows its label without a redundant printed `(URL)` suffix. Otherwise retain the existing printed destination and non-repeated autolinks. An empty external link label outside HTML/EPUB headings still exposes its destination; empty heading anchors remain invisible rather than creating outline noise. Existing HTML heading-permalink cleanup and EPUB internal-label rendering remain exceptions to printed fragment URLs.
-- Relative paths, local files, fragments outside EPUB and unsupported schemes are not actionable. Links do not inherit `--base` or image resolution. URLs merely appearing in source files, code blocks or data are not auto-linkified.
+- Outside URL-input pager navigation, relative paths, local files, fragments outside EPUB and unsupported schemes are not actionable. OSC 8 links do not inherit `--base` or image resolution. URLs merely appearing in source files, code blocks or data are not auto-linkified.
 - Validate before encoding: literal controls (including ESC, BEL, C1 and line breaks), backslashes, unsafe directional characters, malformed percent escapes and invalid/unsupported destinations are rejected, not stripped into different actionable URIs. Rejection preserves readable, scrubbed fallback text and does not fail the document or trigger fetching, execution or file opening.
 - Adapters preserve the source scheme for semantic links; local-file prefixes must not be removed to manufacture actionable HTTP(S)/mailto links. Targets containing a replacement character are rejected as ambiguous after parser or UTF-8 repair rather than activated under a changed spelling.
 - Encode Unicode and unsafe URI bytes as percent-encoded UTF-8 to produce a portable ASCII URI. The encoded URI payload is at most 8192 bytes. OSC 8 uses the ESC-backslash string terminator, not BEL, and closes before newlines, padding, gutters, borders, status bars and pager exit. Wrapping, clipping and inline styles preserve the destination only on its label.
@@ -124,15 +128,15 @@ PDF goes through `pdftotext -layout -enc UTF-8 - -`, with no shell:
   - `Enter` follows the selected internal link; without a selection it still scrolls one line. `Backspace` returns through internal-jump history; in the search prompt it retains its editing behavior
   - Reflow keeps return history tied to source links, not their current displayed order. Wrapping table cells may reorder visible link positions without losing or rebinding the saved source visit
   - Targets are chapter-scoped anchors mapped to rendered lines, recomputed on resize/reflow. Only resolvable targets enter selection; missing or hidden targets cannot jump to an unrelated chapter
-  - A plain left press on a fully visible painted label cell follows the same canonical source and preserves the exact departure view for Backspace. Wrapped/styled labels and tables share layout metadata; gutters, padding, borders, the footer and partial wide glyphs do not activate. Release/motion/modified reports do not follow links. Mouse mode is scoped to resolvable internal-link books and restored on every exit path
+  - A plain left press on a fully visible painted label cell follows the same canonical source and preserves the exact departure view for Backspace. Wrapped/styled labels and tables share layout metadata; gutters, padding, borders, the footer and partial wide glyphs do not activate. Release/motion/modified reports do not follow links. Mouse mode is scoped to documents with navigable links and restored on every exit path
   - Works independently of OSC 8 and SGR color, including `--links never` and `--color never`. External OSC 8 activation remains terminal-managed. No external opener or network access is used
 
 
 ## Images
 
-- An image alone in its paragraph or block is drawn. Inline images, images inside active external/internal links, failures, color off and `--images never` all show `[image: alt]`; linked alt text retains its destination
+- An image alone in its paragraph or block is drawn. Failures, color off and `--images never` show `[image: alt]`
 - The aspect ratio is exact to within half a cell, using the terminal's reported cell pixels or an assumed 1:2 cell. Images are never enlarged, never wider than the content column and never taller than the screen minus 2 rows
-- No image network access unless `--images fetch`, which a URL input implies unless `--images` is given. Remote loads go through the system `curl`, limited to http(s), including on redirect
+- No image network access unless `--images fetch`, which the initial URL input implies unless `--images` is given; followed pages do not load images. Remote loads go through the system `curl`, limited to http(s), including on redirect
 - Decode limits: 20 MB per source, 64 megapixels, 16384 px per side
 - Direct styled Kitty/Ghostty pagers use acknowledged raw-RGBA uploads and virtual Unicode placements. Explicit row/column marks clip all viewport edges, exclude the footer, hide under the outline and reuse uploads across redraws. Full terminal geometry refits images on resize, including height and cell pixels
 - Pixel assets and graphics payloads remain separate from searchable document text. Unknown/multiplexed terminals, missing/negative acknowledgements and resource limits retain half blocks. iTerm2 remains straight-output only; color off and images never remain alt-text only
@@ -147,3 +151,4 @@ PDF goes through `pdftotext -layout -enc UTF-8 - -`, with no shell:
 - `-i` shows the final response's status and headers as a table before the body. `-I` shows only that table. Redirect, 1xx and proxy-tunnel header blocks are never shown
 - Status 400 or more: the body is rendered, then `mu: <url>: HTTP <code>` on stderr, exit 1. Transport failure: curl's message, exit 1
 - The pager title is the URL as typed. A resize re-renders without fetching again
+- HTML URL-input pager navigation resolves relative links and fragments against the current page. Tab/Shift-Tab select, Enter or a plain left press follows, and Backspace returns; OSC 8 policy is independent. Followed HTTP(S) pages use a fresh GET rather than initial request credentials or custom options; redirects stay HTTP(S), URL credentials are rejected, and followed pages do not load images. Fetches are bounded by 15 seconds and 4 MiB of response output including headers; stderr is drained, with at most 64 KiB accepted (one extra byte detects overflow). The return cache is bounded to 16 MiB and 64 pages.

@@ -256,9 +256,32 @@ fn linked_images_keep_actionable_alt_text_when_graphics_are_enabled() {
     };
     options.images.mode = ImageMode::Auto;
     let (visible, linked) = audit(&present(source, Format::Html, &options));
+    assert_eq!(visible, "▀\n[image: Diagram]\n");
+    assert_eq!(
+        linked.iter().map(|(_, ch)| ch).collect::<String>(),
+        "[image: Diagram]"
+    );
+    assert!(
+        linked
+            .iter()
+            .all(|(uri, _)| uri == "https://example.org/diagram")
+    );
+
+    options.images.mode = ImageMode::Never;
+    let (visible, linked) = audit(&present(source, Format::Html, &options));
     assert_eq!(visible, "[image: Diagram]\n");
     assert_eq!(
         linked.iter().map(|(_, ch)| ch).collect::<String>(),
         "[image: Diagram]"
     );
+    assert!(
+        linked
+            .iter()
+            .all(|(uri, _)| uri == "https://example.org/diagram")
+    );
+
+    let unsafe_source = source.replace("https://example.org/diagram", "javascript:alert(1)");
+    let (visible, linked) = audit(&present(&unsafe_source, Format::Html, &options));
+    assert!(visible.contains("[image: Diagram]"));
+    assert!(linked.is_empty());
 }

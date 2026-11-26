@@ -262,8 +262,30 @@ impl Format {
             .map(|(format, _)| *format)
     }
 
-    // Look up a file's extension
+    // Recognize conventional shell startup filenames without guessing from content.
+    pub fn shell_startup_language(path: &str) -> Option<&'static str> {
+        let name = Path::new(path).file_name()?.to_str()?;
+        matches!(
+            name,
+            ".bashrc"
+                | ".bash_profile"
+                | ".bash_login"
+                | ".bash_logout"
+                | ".profile"
+                | ".zshrc"
+                | ".zprofile"
+                | ".zshenv"
+                | ".zlogin"
+                | ".zlogout"
+        )
+        .then_some("sh")
+    }
+
+    // Look up a file's name or extension
     pub fn from_path(path: &str) -> Option<Format> {
+        if Self::shell_startup_language(path).is_some() {
+            return Some(Format::Code);
+        }
         let ext = Path::new(path).extension()?.to_str()?.to_ascii_lowercase();
         EXTENSIONS
             .iter()
@@ -420,6 +442,23 @@ pub fn present_outlined(input: &str, format: Format, options: &Options) -> Rende
             csv::CSV_MIN_COLUMN,
         ),
     }
+}
+
+/// Render an HTML web page with HTTP(S) link targets resolved against its final URL.
+/// Link regions index `document.links`; other formats and existing APIs are unchanged.
+/// Invalid bases and unsafe or credential-bearing targets produce no actionable links.
+pub fn present_interactive_web(
+    input: &str,
+    options: &Options,
+    final_url: &str,
+) -> crate::InteractiveRendered {
+    crate::render::render_interactive_web(
+        html::web_events(input),
+        options,
+        input.len(),
+        final_url,
+        html::base_href(input).as_deref(),
+    )
 }
 
 /// Render with additive interactive metadata and usable legacy text fallback.

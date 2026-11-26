@@ -12,18 +12,18 @@ Built in, so `less` isn't needed. It takes over the screen on the alternate scre
 | Keys | Action |
 |---|---|
 | `j` `e` `↓` / `k` `y` `↑` | Scroll one line down / up |
-| `Enter` | Follow the selected internal EPUB link; otherwise scroll one line down |
+| `Enter` | Follow the selected EPUB or URL-page link; otherwise scroll one line down |
 | `space` `f` `PgDn` `Ctrl-F` / `b` `PgUp` `Ctrl-B` | Scroll one page down / up |
 | `d` `Ctrl-D` / `u` `Ctrl-U` | Scroll half a page down / up |
 | `g` `Home` `<` / `G` `End` `>` | Jump to top / bottom |
-| Mouse wheel | Scroll; internal-link books use mouse reports, other documents use alternate-scroll arrow keys |
-| Left-click | Follow an internal EPUB link under its painted label |
+| Mouse wheel | Scroll; pages with navigable links use mouse reports, other documents use alternate-scroll arrow keys |
+| Left-click | Follow a navigable link under its painted label |
 | `/` / `?` | Search forward / backward. See [Search](#search) |
 | `n` / `N` | Next / previous match, wrapping round the ends |
 | `Esc` | Clear the search highlighting |
 | `o` | Open the [outline](#outline) of the document's headings |
-| `Tab` / `Shift-Tab` | Select the next / previous internal [EPUB link](#chapter-links) |
-| `Backspace` | Return after following an internal link; edits the query in the search prompt |
+| `Tab` / `Shift-Tab` | Select the next / previous navigable link |
+| `Backspace` | Return after following a link; edits the query in the search prompt |
 | `h` `←` / `l` `→` | Scroll sideways by half a window. See [Sideways](#sideways) |
 | `q` `Ctrl-C` | Quit |
 
@@ -70,6 +70,10 @@ When nothing matches, the view stays where it is and the title is replaced until
 
 It works for every document format. `mu --toc FILE` prints the same list without paging. See [Outline](/wiki/usage#toc).
 
+## URL page links {#web-links}
+
+For HTML URL inputs in the pager, `Tab` / `Shift-Tab` select navigable links; `Enter` or a plain left-click follows, and `Backspace` returns. Relative links and fragments resolve against the current page. This works independently of OSC 8, including `--links never`. A followed HTTP(S) page is fetched as a fresh GET without the initial request credentials or custom options; images on followed pages are disabled. Fetches have a 15-second limit, a 4 MiB response-output limit including headers; stderr is drained and output exceeding 64 KiB is rejected (one extra byte detects overflow). Return history caches at most 64 pages and 16 MiB.
+
 ## EPUB chapter links {#chapter-links}
 
 Internal EPUB links navigate inside the book with the keyboard or a plain left-click, independently of external terminal hyperlinks:
@@ -86,7 +90,7 @@ Internal EPUB links navigate inside the book with the keyboard or a plain left-c
 - Destinations use actual output lines and display columns, refreshed when the document reflows. Reflow clears the active selection; select again with `Tab` or `Shift-Tab`. Return positions are adjusted where the source link still matches, even when table wrapping changes the displayed order of links.
 - This works with `--links never`, `--color never` and `NO_COLOR`. No OSC 8 support is needed. For a short book, use `--paging always` to open the pager.
 
-These are in-pager jumps. mu does not invent file URIs for ZIP members, invoke an external opener or make network requests to follow them. External HTTP(S)/mailto links instead follow [the OSC 8 policy](/wiki/usage#links), with activation left to the emulator. Mouse press reporting is enabled only while a paged book has resolvable internal links; use the emulator's mouse-reporting bypass gesture (commonly Shift-drag) to select text. Ordinary documents retain terminal-managed selection.
+These are in-pager jumps. mu does not invent file URIs for ZIP members, invoke an external opener or make network requests to follow them. External HTTP(S)/mailto links instead follow [the OSC 8 policy](/wiki/usage#links), with activation left to the emulator. Mouse press reporting is enabled while a paged document has navigable links; use the emulator's mouse-reporting bypass gesture (commonly Shift-drag) to select text. Ordinary documents retain terminal-managed selection.
 
 ## Sideways {#sideways}
 

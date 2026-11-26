@@ -4,6 +4,19 @@ All notable changes to mu are recorded here. The format follows [Keep a Changelo
 
 ## Unreleased
 
+### Added
+- HTML URL-input pager links can be selected or clicked and followed in mu; relative links and fragments resolve against the page, and Backspace returns
+- EPUB prose paragraphs receive a two-column first-line indent, with limited inline `text-indent` and `noindent` class exceptions
+- Common shell startup filenames are detected as shell source without requiring an extension
+
+### Changed
+- README and the home guide report the locally measured Linux x86_64 release-mode binary size; the README documents ordered-list marker alignment
+- Development guide lists release history through 0.9.2
+
+### Fixed
+- Standalone linked EPUB images render with their linked labels instead of showing only alt text
+- Image downscaling uses area resampling for fractional scale ratios, preserving more source detail
+
 ## 0.9.2 - 2026-11-18
 
 ### Fixed

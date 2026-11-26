@@ -1,6 +1,6 @@
 # mu
 
-**mu** is the *markup/markdown utility*: a small, fast terminal presenter for Markdown, HTML, reStructuredText, Org-mode, AsciiDoc, man pages, Jupyter notebooks, EPUB books, PDF, JSON, YAML, TOML, CSV, TSV and XML, and shows source code as written. It reads a file, stdin or a URL, works out the format, wraps text to the terminal width, and prints styled output: headings, lists, quotes, tables, framed code blocks and links for documents, syntax coloring for data, and box-drawn tables for CSV and TSV. Documents taller than the screen open in a built-in pager. Pictures in documents are drawn in the terminal. It is a single ~2.6 MB binary with no config file.
+**mu** is the *markup/markdown utility*: a small, fast terminal presenter for Markdown, HTML, reStructuredText, Org-mode, AsciiDoc, man pages, Jupyter notebooks, EPUB books, PDF, JSON, YAML, TOML, CSV, TSV and XML, and shows source code as written. It reads a file, stdin or a URL, works out the format, wraps text to the terminal width, and prints styled output: headings, lists, quotes, tables, framed code blocks and links for documents, syntax coloring for data, and box-drawn tables for CSV and TSV. Documents taller than the screen open in a built-in pager. Pictures in documents are drawn in the terminal. A locally built Linux x86_64 0.9.2 release-mode binary is 3.36 MB (3,358,480 bytes); size varies by platform and build. No config file is required.
 
 ```sh
 mu README.md
@@ -74,20 +74,18 @@ These options are a usage error without a URL. mu's `-w` is still the wrap width
 
 - **Format:** `-f`, else the `Content-Type` (`text/plain` and `application/octet-stream` say nothing and are skipped), else the URL path's extension, else the content, else Markdown.
 - **Raw files:** a GitHub `…/blob/REF/PATH`, GitLab `…/-/blob/REF/PATH` or Gist page URL is fetched as the raw file it shows, so `mu` presents the document rather than the site's HTML around it. `--no-rewrite` turns this off.
-- **Images:** a fetched page loads its remote images as if `--images fetch` were given, resolving relative paths against the final URL. Pass `--images auto` or `never` to stop that.
+- **Images:** the initially fetched page loads its remote images as if `--images fetch` were given, resolving relative paths against the final URL. Pass `--images auto` or `never` to stop that; pages followed in the pager do not load images.
 - **Errors:** for an HTTP status of 400 or more the body is still shown, then `mu: <url>: HTTP <code>` goes to stderr and mu exits 1. A failed connection prints curl's message and exits 1.
 
 ## Links
 
-Semantic document links to absolute `http://`, `https://` or `mailto:` targets can use OSC 8: the label becomes a terminal hyperlink without a redundant `(URL)` suffix. The terminal emulator decides how to activate it, for example with Ctrl-click; mu does not open it or fetch it. With links disabled, unsupported, or rejected, the existing printed-URL fallback remains, and autolinks are not repeated. URLs in source files, code blocks or data are not automatically linkified.
+Semantic document links to absolute `http://`, `https://` or `mailto:` targets can use OSC 8: the label becomes a terminal hyperlink without a redundant `(URL)` suffix. The terminal emulator decides how to activate it, for example with Ctrl-click; rendering alone does not fetch it; the URL-input pager can follow web links itself. With links disabled, unsupported, or rejected, the existing printed-URL fallback remains, and autolinks are not repeated. URLs in source files, code blocks or data are not automatically linkified.
 
 `--links auto` is a conservative environment heuristic, not a capability handshake. It requires terminal stdout and color enabled, plus `TERM=xterm-kitty` or `xterm-ghostty`, `TERM_PROGRAM=iTerm.app`, `WezTerm` or `ghostty`, or a digits-only `VTE_VERSION` of at least `5000`. `TMUX` or `STY` being set, `TERM=dumb`, and `TERM` starting with `screen` or `tmux` force auto fallback. Unknown environments fall back too; mu never queries the terminal. Use `--links always` only when the destination supports OSC 8, or `--links never` to retain printed URLs.
 
-Only passive absolute HTTP(S)/mailto targets qualify. Relative paths, local files, fragments outside EPUB and other schemes stay non-actionable. Literal controls, backslashes, unsafe directional characters and malformed percent escapes are rejected before encoding, not removed to create a different actionable URL. Unicode and unsafe URI bytes are percent-encoded into an ASCII URI, capped at 8192 encoded bytes. The image `--base` setting does not resolve links. Format adapters retain semantic links' source schemes; a local-file prefix is not removed to create a web/mail action. Replacement-character destinations also fall back rather than activating a possibly parser-repaired spelling.
+Only passive absolute HTTP(S)/mailto targets qualify. Outside the URL-input pager, relative paths, local files, fragments outside EPUB and other schemes stay non-actionable. Literal controls, backslashes, unsafe directional characters and malformed percent escapes are rejected before encoding, not removed to create a different actionable URL. Unicode and unsafe URI bytes are percent-encoded into an ASCII URI, capped at 8192 encoded bytes. The image `--base` setting does not resolve links. Format adapters retain semantic links' source schemes; a local-file prefix is not removed to create a web/mail action. Replacement-character destinations also fall back rather than activating a possibly parser-repaired spelling.
 
 EPUB chapter links use the pager instead: `Tab` / `Shift-Tab` select an internal link, `Enter` follows it and `Backspace` returns. This works without OSC 8 or color, including `--links never`. See [Pager](#pager).
-
-Images inside active links retain their actionable `[image: alt]` text instead of being drawn as a standalone picture with no usable destination.
 
 ## Pager
 
@@ -96,18 +94,18 @@ Built in, no `less` needed. It takes over the screen (alternate screen, so your 
 | Keys | Action |
 |---|---|
 | `j` `↓` / `k` `↑` | Scroll one line down / up |
-| `Enter` | Follow the selected internal EPUB link; otherwise scroll one line down |
+| `Enter` | Follow the selected EPUB or URL-page link; otherwise scroll one line down |
 | `space` `f` `PgDn` `Ctrl-F` / `b` `PgUp` `Ctrl-B` | Scroll one page down / up |
 | `d` `Ctrl-D` / `u` `Ctrl-U` | Scroll half a page down / up |
 | `g` `Home` `<` / `G` `End` `>` | Jump to top / bottom |
 | Mouse wheel | Scroll; ordinary documents retain terminal-managed selection |
-| Left-click | Follow an internal EPUB link under its painted label |
+| Left-click | Follow a navigable link under its painted label |
 | `/` / `?` | Search forward / backward. Type the text, `Enter` to search, `Esc` to cancel. An empty search repeats the last one |
 | `n` / `N` | Next / previous match, wrapping round the ends |
 | `Esc` | Clear search highlighting |
 | `o` | Outline: the document's headings. `j` `k` and the scroll keys move, `Enter` jumps there, `o` `q` `Esc` close |
-| `Tab` / `Shift-Tab` | Select the next / previous internal EPUB link |
-| `Backspace` | Return after following an internal link (edits the query while searching) |
+| `Tab` / `Shift-Tab` | Select the next / previous navigable link |
+| `Backspace` | Return after following a link (edits the query while searching) |
 | `h` `←` / `l` `→` | Scroll sideways by half a window, for lines wider than the screen such as wide tables |
 | `q` `Ctrl-C` | Quit |
 
@@ -115,9 +113,11 @@ Built in, no `less` needed. It takes over the screen (alternate screen, so your 
 
 **Outline** works for every document format, and opens on the heading of the section you are reading. `mu --toc FILE` prints the same outline without paging.
 
-**EPUB chapter navigation** cycles through resolvable internal links in document order, scrolling the selected link into view vertically and horizontally and showing its label with `Enter follow` in the status bar. A plain left press anywhere on a visible label follows it too, including wrapped/styled labels and table cells; gutters, borders, padding and the status bar are not clickable. Mouse reporting is scoped to internal-link books; use the terminal's bypass gesture (commonly Shift-drag) to select text there. Relative chapter paths and fragments are chapter-scoped and refreshed on reflow. Unresolved targets stay readable without jumping elsewhere. These are internal jumps, not invented ZIP-member file URIs; they use no external opener or network access.
+**EPUB chapter navigation** cycles through resolvable internal links in document order, scrolling the selected link into view vertically and horizontally and showing its label with `Enter follow` in the status bar. A plain left press anywhere on a visible label follows it too, including wrapped/styled labels and table cells; gutters, borders, padding and the status bar are not clickable. Mouse reporting is scoped to pages with navigable links; use the terminal's bypass gesture (commonly Shift-drag) to select text there. Relative chapter paths and fragments are chapter-scoped and refreshed on reflow. Unresolved targets stay readable without jumping elsewhere. These are internal jumps, not invented ZIP-member file URIs; they use no external opener or network access.
 
 The bottom row shows the file name, the visible line range, how far through you are, and the key hints. Resizing the window re-renders the document at the new width and keeps your place proportionally; with `-w` the layout stays fixed and only the window changes. Lines wider than the window are clipped rather than wrapped.
+
+**URL pager navigation:** For an HTML URL input in the pager, select links with `Tab` / `Shift-Tab` and follow with `Enter` or a plain left-click; `Backspace` returns. Relative links and fragments resolve against the current page. Following a web link uses a fresh HTTP(S) GET, not the original request credentials or custom options. Followed pages do not load images. This is separate from terminal OSC 8 activation and works with `--links never`.
 
 ## Formats
 
@@ -158,7 +158,7 @@ An image that stands alone in its paragraph or block is drawn as a picture, with
 - **Aspect ratio:** mu reads the terminal's cell size in pixels and scales the image by one factor so it fits the text width and the screen height. Width and height shrink together, so the aspect ratio is exact to within half a cell. Images are never enlarged past their natural size. When a terminal does not report pixel sizes, mu assumes the common 1:2 cell.
 - **Drawing:** direct kitty and Ghostty terminals use pixel-resolution Kitty graphics, including acknowledged, clipped virtual placements in the pager. Redraws reuse uploads; outlines hide images and full-geometry resizing refits them. Unsupported/rejected graphics and multiplexers keep the 24-bit-color `▀` half-block fallback. iTerm2/WezTerm inline images remain straight-output only.
 - **Formats:** PNG, JPEG, GIF (first frame), WebP and SVG. SVG text is not rendered, and SVGs cannot load external files or URLs.
-- **Sources:** local paths, relative to the input file (or `--base`, which piped input needs), and `data:` URIs. Remote `http(s)` images load only with `--images fetch`, which is the default when the input itself is a URL, through the system `curl` with a 10 s timeout and a 20 MB cap. A local file cannot make mu touch the network unless you ask.
+- **Sources:** local paths, relative to the input file (or `--base`, which piped input needs), and `data:` URIs. Remote `http(s)` images load only with `--images fetch`, which is the default for the initially fetched URL, through the system `curl` with a 10 s timeout and a 20 MB cap. A local file cannot make mu touch the network unless you ask. Pages followed in the URL pager do not load images.
 - **Fallback:** with `--images never`, color off, or anything that fails to load or decode, the `[image: alt]` text is shown as before.
 - **Limits:** sources over 20 MB, images over 64 megapixels or 16384 pixels on a side are refused before decoding. Interactive pixel assets and the native cache each cap RGBA at 32 MiB; at most eight native images are live, with owned-ID cleanup and fallback for excess images.
 
@@ -174,7 +174,7 @@ The Markdown mapping below is the reference; the other document formats map thei
 | `` `code` `` | Yellow |
 | `[text](url)` | Underlined blue text when color is on; an OSC 8 label when enabled and valid, otherwise the URL dimmed in parentheses (autolinks are not repeated) |
 | `![alt](src)` | `[image: alt]` |
-| Lists | `•` `◦` `▪` by depth, numbers for ordered lists; wrapped lines align under the text; tight lists stay tight |
+| Lists | `•` `◦` `▪` by depth; ordered numbers align to the widest marker in each list; wrapped lines align under the text; tight lists stay tight |
 | `- [ ]` / `- [x]` | `☐` / `☑` in place of the bullet |
 | `> quote` | `│` bar, kept through blank lines and nesting |
 | `> [!NOTE]` and friends | GitHub alerts: colored bar plus a Note / Tip / Important / Warning / Caution label |
@@ -257,10 +257,9 @@ The user guide lives in `docs/wiki/`, one Markdown page per wiki page, and chang
 - Images: no EXIF orientation for JPEGs, no animated GIFs, no SVG text, and no images inline within a line of text.
 - URLs: no caching between runs, and charsets other than UTF-8 are shown with replacement characters. A repository's front page is fetched as HTML; point at the README's blob URL instead.
 - External hyperlinks require an OSC 8-capable terminal; unknown environments retain printed URLs in auto mode. Relative document links outside EPUB are not resolved, and source/code/data URLs are not auto-linkified.
-- In ordered lists that cross into two-digit numbers, items 10+ indent their wrapped lines one column further than items 1–9.
 - A table with too many columns to fit at 3 columns each (10 for CSV and TSV) overflows the width rather than becoming unreadable; the pager scrolls it sideways.
 - Binary plists (`bplist00`) are not decoded.
-- EPUB: no CSS, fixed-layout or DRM books, and an EPUB unpacked into a folder (as Apple Books stores them) must be zipped first. PDF: text only, no images or bookmarks, nothing at all without `pdftotext`, and scanned pages without a text layer come out empty.
+- EPUB: no general CSS cascade or stylesheet support, fixed-layout or DRM books, and an EPUB unpacked into a folder (as Apple Books stores them) must be zipped first. PDF: text only, no images or bookmarks, nothing at all without `pdftotext`, and scanned pages without a text layer come out empty.
 - Very deep nesting stops shrinking content below 16 columns and overflows instead.
 - Definition lists, math and wiki links are not enabled; they render as plain text.
 

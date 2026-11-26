@@ -37,7 +37,7 @@ See <b>the docs</b> <d>(https://github.com/machinageist/mu)</d>.
 - **Images** standing alone in a document are drawn in the terminal with an exact aspect ratio.
 - **A pager is built in.** Documents taller than the screen open in it automatically. It searches with `/` and `?`, lists headings with `o`, and scrolls wide tables sideways with `h` and `l`.
 - **Outlines.** `mu --toc FILE` prints a document's headings, indented by level.
-- **It's small.** A single ~2.6 MB binary with no config file. A typical README renders in about 2 ms over process start.
+- **It's small.** A locally built Linux x86_64 0.9.2 release-mode binary is 3.36 MB (3,358,480 bytes); size varies by platform and build. No config file is required. A typical README renders in about 2 ms over process start.
 - **Untrusted input is safe to view.** Control characters from the document never reach your terminal.
 
 ## Install {#install}

@@ -264,16 +264,48 @@ pub fn events(input: &str) -> Vec<Event<'_>> {
         .into_iter()
         .filter_map(|event| match event {
             DocumentEvent::Markup(event) => Some(event),
-            DocumentEvent::Anchor(_) | DocumentEvent::ChapterStart | DocumentEvent::ChapterEnd => {
+            DocumentEvent::Anchor(_)
+            | DocumentEvent::ChapterStart
+            | DocumentEvent::ChapterEnd
+            | DocumentEvent::ProseIndent => None,
+        })
+        .collect()
+}
+
+// The first base element with an href determines the document base.
+pub(crate) fn base_href(input: &str) -> Option<String> {
+    fn first(element: &Element) -> Option<&str> {
+        element.elements().find_map(|child| {
+            if child.name == "base" && child.attr(HREF).is_some() {
+                child.attr(HREF)
+            } else if !matches!(child.name.as_str(), "template" | "script" | "style") {
+                first(child)
+            } else {
                 None
             }
         })
-        .collect()
+    }
+    first(&parse(input)).map(str::to_owned)
 }
 
 // Preserve HTML identities separately from markup and link destinations.
 pub(crate) fn annotated_events(input: &str) -> Vec<DocumentEvent<'static>> {
     document_events(input, true)
+}
+
+// Web pages need identities and links, but not EPUB chapter or prose layout.
+pub(crate) fn web_events(input: &str) -> Vec<DocumentEvent<'static>> {
+    annotated_events(input)
+        .into_iter()
+        .filter(|event| {
+            !matches!(
+                event,
+                DocumentEvent::ChapterStart
+                    | DocumentEvent::ChapterEnd
+                    | DocumentEvent::ProseIndent
+            )
+        })
+        .collect()
 }
 
 fn document_events(input: &str, annotated: bool) -> Vec<DocumentEvent<'static>> {
@@ -976,6 +1008,17 @@ fn block_element(
         P => {
             let mut run = Run::new(out.annotated);
             inline_nodes(&element.children, &mut run, false);
+            let declaration = element.attr("style").and_then(indent_declaration);
+            let suppress = declaration.is_some_and(|(suppress, _)| suppress)
+                || (declaration.is_none()
+                    && element.attr("class").is_some_and(|classes| {
+                        classes
+                            .split_ascii_whitespace()
+                            .any(|class| matches!(class, "noindent" | "noindent-c"))
+                    }));
+            if out.annotated && !suppress && has_prose(&element.children) {
+                out.items.push(DocumentEvent::ProseIndent);
+            }
             flush_run(run, true, out);
         }
         UL | OL => list(element, inherited_language, out),
@@ -993,6 +1036,77 @@ fn block_element(
     if chapter {
         out.items.push(DocumentEvent::ChapterEnd);
     }
+}
+
+// Parse only unambiguous numeric CSS lengths; invalid declarations do not win.
+pub(crate) fn indent_declaration(style: &str) -> Option<(bool, bool)> {
+    let mut winner: Option<(bool, bool)> = None;
+    for (name, value) in style.split(';').filter_map(|part| part.split_once(':')) {
+        if !name.trim().eq_ignore_ascii_case("text-indent") {
+            continue;
+        }
+        let value = value.trim().to_ascii_lowercase();
+        let (value, important) = match value.rsplit_once('!') {
+            Some((value, priority)) if priority.trim() == "important" => (value.trim(), true),
+            Some(_) => continue,
+            None => (value.as_str(), false),
+        };
+        let mut words = value.split_ascii_whitespace();
+        let Some(length) = words.next() else {
+            continue;
+        };
+        let hanging = match words.next() {
+            Some("hanging") => true,
+            Some(_) => continue,
+            None => false,
+        };
+        if words.next().is_some() {
+            continue;
+        }
+        let split = length
+            .find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-' || c == '+'))
+            .unwrap_or(length.len());
+        let (number, unit) = length.split_at(split);
+        let Ok(number) = number.parse::<f64>() else {
+            continue;
+        };
+        if !number.is_finite()
+            || !(matches!(
+                unit,
+                "em" | "rem"
+                    | "px"
+                    | "pt"
+                    | "pc"
+                    | "in"
+                    | "cm"
+                    | "mm"
+                    | "ex"
+                    | "ch"
+                    | "vw"
+                    | "vh"
+                    | "%"
+            ) || unit.is_empty() && number == 0.0)
+        {
+            continue;
+        }
+        if winner.is_none_or(|(_, previous_important)| important || !previous_important) {
+            winner = Some((number <= 0.0 || hanging, important));
+        }
+    }
+    winner
+}
+
+// Ignore image fallbacks when deciding whether a paragraph contains prose.
+fn has_prose(nodes: &[Node]) -> bool {
+    nodes.iter().any(|node| match node {
+        Node::Text(text) => !text.trim().is_empty(),
+        Node::Element(element)
+            if DROPPED.contains(&element.name.as_str()) || element.name == IMG =>
+        {
+            false
+        }
+        Node::Element(element) => has_prose(&element.children),
+    })
 }
 
 // Walk nodes in inline context
@@ -1156,7 +1270,8 @@ fn code_span(element: &Element, run: &mut Run) {
                 DocumentEvent::Anchor(id) => Some(id),
                 DocumentEvent::Markup(_)
                 | DocumentEvent::ChapterStart
-                | DocumentEvent::ChapterEnd => None,
+                | DocumentEvent::ChapterEnd
+                | DocumentEvent::ProseIndent => None,
             }));
         return;
     }

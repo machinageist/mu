@@ -144,7 +144,7 @@ fn link_cells_are_exact_and_reindexed_after_unresolved_sources_are_removed() {
         );
         assert_eq!(
             common::strip_sgr(&rendered.document.text),
-            "NO x A B C gap D.\n\nTARGET\n"
+            "  NO x A B C gap D.\n\n  TARGET\n"
         );
         assert_eq!(
             rendered
@@ -156,8 +156,8 @@ fn link_cells_are_exact_and_reindexed_after_unresolved_sources_are_removed() {
             ["A B C", "D"]
         );
         assert_eq!(rendered.link_regions.len(), 2);
-        assert_eq!(spans(&rendered, 0), [(0, 5, 10)]);
-        assert_eq!(spans(&rendered, 1), [(0, 15, 16)]);
+        assert_eq!(spans(&rendered, 0), [(0, 7, 12)]);
+        assert_eq!(spans(&rendered, 1), [(0, 17, 18)]);
         assert!(rendered.images.is_empty());
     }
 }
@@ -273,20 +273,30 @@ fn capture_is_bounded_per_layout_and_omitted_images_keep_exact_fallback() {
 }
 
 #[test]
-fn hidden_invalid_linked_and_inline_sources_do_not_gain_native_assets() {
+fn only_valid_standalone_linked_image_gains_native_asset() {
     let bytes = png(8, 16, &[255; 8 * 16 * 4]);
+    let linked_pixels = [42; 8 * 16 * 4];
+    let linked_bytes = png(8, 16, &linked_pixels);
     let html = book(
         &[(
             "one.xhtml",
-            "<head><img src='good.png'/></head><script><img src='good.png'/></script><template><img src='good.png'/></template><p>inline <img src='good.png' alt='INLINE'/></p><p><a href='#t'><img src='good.png' alt='LINKED'/></a></p><p><img src='bad.png' alt='INVALID'/></p><p><img src='missing.png' alt='MISSING'/></p><p><img src='https://example.invalid/remote.png' alt='REMOTE'/></p><p id='t'>TARGET</p>",
+            "<head><img src='good.png'/></head><script><img src='good.png'/></script><template><img src='good.png'/></template><p>inline <img src='good.png' alt='INLINE'/></p><p><a href='#t'><img src='linked.png' alt='LINKED'/></a></p><p><img src='bad.png' alt='INVALID'/></p><p><img src='missing.png' alt='MISSING'/></p><p><img src='https://example.invalid/remote.png' alt='REMOTE'/></p><p id='t'>TARGET</p>",
         )],
-        &[("OEBPS/good.png", &bytes), ("OEBPS/bad.png", b"not a PNG")],
+        &[
+            ("OEBPS/good.png", &bytes),
+            ("OEBPS/linked.png", &linked_bytes),
+            ("OEBPS/bad.png", b"not a PNG"),
+        ],
     );
     let options = native_options(80);
     let rendered = assert_fallback(&html, Format::Epub, &options);
-    assert!(rendered.images.is_empty());
+    assert_eq!(rendered.images.len(), 1);
+    let asset = &rendered.images[0];
+    assert_eq!((asset.raster.width, asset.raster.height), (8, 16));
+    assert_eq!(asset.raster.pixels.as_ref(), linked_pixels);
     assert_eq!(rendered.document.links.len(), 1);
     assert_eq!(rendered.document.links[0].label, "[image: LINKED]");
+    assert!(rendered.document.links[0].line >= asset.line + asset.rows);
     for marker in ["INLINE", "LINKED", "INVALID", "MISSING", "REMOTE"] {
         assert!(rendered.document.text.contains(marker));
     }
@@ -467,7 +477,7 @@ fn link_regions_exclude_prose_gaps_and_mixed_owner_graphemes() {
     );
     assert_eq!(spans(&rendered, 0), [(1, 0, 8)]);
     assert!(spans(&rendered, 1).is_empty());
-    assert_eq!(spans(&rendered, 2), [(3, 3, 4)]);
+    assert_eq!(spans(&rendered, 2), [(3, 5, 6)]);
     for link in &rendered.document.links {
         assert!(!rendered.document.text.contains(&link.target));
     }
@@ -479,7 +489,7 @@ fn cluster_interior_and_zero_width_ids_bind_forward_without_crossing_chapters() 
         &[
             (
                 "one.xhtml",
-                "<p><a href='#mid'>MID</a> <a href='#tail'>TAIL</a></p><p>abcdefghijklmnopqr👩<span id='mid'/>‍💻X<span id='tail'/>́</p>",
+                "<p><a href='#mid'>MID</a> <a href='#tail'>TAIL</a></p><p>abcdefghijklmnop👩<span id='mid'/>‍💻X<span id='tail'/>́</p>",
             ),
             ("two.xhtml", "<p>UNRELATED</p>"),
         ],
@@ -627,9 +637,9 @@ fn trailing_cluster_interior_id_waits_for_the_next_visible_block_or_expires() {
                     .unwrap();
                 assert_eq!(
                     rendered.document.text.lines().nth(anchor.line),
-                    Some("NEXT_TARGET")
+                    Some("  NEXT_TARGET")
                 );
-                assert_eq!(anchor.column, 0);
+                assert_eq!(anchor.column, 2);
             }
         }
     }

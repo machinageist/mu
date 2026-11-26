@@ -32,7 +32,7 @@ fn epub_fragment_links_resolve_to_the_exact_visible_destination_line() {
     assert_eq!(rendered.text.lines().nth(anchor.line), Some("Chapter Two"));
     assert_eq!(
         rendered.text.lines().nth(rendered.links[0].line),
-        Some("Read the next chapter.")
+        Some("  Read the next chapter.")
     );
     assert!(!rendered.text.contains("#chapter-two"));
     assert!(!rendered.text.contains('\x1b'));

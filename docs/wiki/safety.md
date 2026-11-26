@@ -20,7 +20,7 @@ The only escapes mu writes are its own: SGR styling, validated and encoded OSC 8
 
 ## Hyperlink safety {#hyperlinks}
 
-- Only semantic document links with validated absolute HTTP(S)/mailto targets can become external OSC 8 hyperlinks. Local files, relative paths, fragments outside EPUB and other schemes, including `file:`, `data:` and `javascript:`, are not actionable. URLs in source files, code blocks and data are not auto-linkified.
+- Only semantic document links with validated absolute HTTP(S)/mailto targets can become external OSC 8 hyperlinks. Local files, relative paths and fragments do not become OSC 8 links; unsupported schemes, including `file:`, `data:` and `javascript:`, are not actionable. URLs in source files, code blocks and data are not auto-linkified.
 - Validation precedes URI encoding. Literal controls, including ESC, BEL, C1 and line breaks, backslashes, unsafe directional characters, malformed percent escapes and invalid/unsupported destinations are rejected, not removed to manufacture a different actionable URI. Rejected links keep readable, scrubbed fallback text rather than failing the document.
 - Format adapters retain a semantic link's original scheme. Local-file prefixes are not stripped into web/mail actions. A replacement character in a destination also forces fallback, because parser or UTF-8 repair may have lost its original spelling.
 - In EPUB chapters and package metadata, CDATA stays literal text and complete XML instructions/declarations cannot become links. Missing-image alt text also stays literal rather than creating markup actions. Hidden elements expose neither text nor IDs. Empty chapters and trailing anchors cannot borrow a following chapter's destination; ambiguous internal targets also stay inactive.
@@ -28,7 +28,7 @@ The only escapes mu writes are its own: SGR styling, validated and encoded OSC 8
 - Unicode and unsafe URI bytes are percent-encoded into a portable ASCII URI, bounded to 8192 encoded bytes. OSC 8 is terminated with ESC-backslash, not BEL.
 - Hyperlinks close before line endings, padding, gutters, table borders, status bars and pager exit. Wrapped or clipped labels keep their destination without leaking it to neighboring text.
 - `--links auto` uses a [conservative environment whitelist](/wiki/usage#links), not terminal queries or a capability handshake. `--links always` is explicit and independent of SGR color and `NO_COLOR`; `--links never` emits no OSC 8, including cleanup sequences.
-- mu does not open or fetch external links when rendering them. Activation belongs to the terminal emulator. EPUB chapter links are separate in-pager keyboard jumps: relative paths/fragments are scoped within readable book chapters, and unresolved or hidden targets cannot jump elsewhere. No external opener, network request or invented ZIP-member file URI is involved.
+- Rendering external links does not fetch them. OSC 8 activation belongs to the terminal emulator; URL-input pager navigation can separately fetch a selected HTTP(S) link. EPUB chapter links are separate in-pager keyboard jumps: relative paths/fragments are scoped within readable book chapters, and unresolved or hidden targets cannot jump elsewhere. No external opener, network request or invented ZIP-member file URI is involved.
 
 ## Network access {#network}
 
@@ -37,7 +37,7 @@ The only escapes mu writes are its own: SGR styling, validated and encoded OSC 8
 - Protocols are limited to http(s), including on redirect, so a redirect to `file://` or another scheme is refused.
 - SVG images can't load external files or URLs.
 - Remote images: 10 s timeout and a 20 MB cap.
-- Rendering external hyperlinks and following internal EPUB chapter links do not initiate network access. `--base` remains an image setting, not a resolver for document links.
+- Rendering external hyperlinks and following internal EPUB chapter links do not initiate network access. Following a URL-page link is a separate fresh HTTP(S) GET: initial request credentials and custom options are not reused, URL credentials are rejected, and redirects remain HTTP(S). It is limited to 15 seconds and 4 MiB of response output including headers; stderr is drained and output exceeding 64 KiB is rejected (one extra byte detects overflow); followed pages do not load images. The page cache is limited to 16 MiB and 64 pages. `--base` remains an image setting, not the web-page link resolver.
 
 ## Output invariants {#invariants}
 

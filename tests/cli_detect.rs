@@ -81,3 +81,58 @@ fn images_never_and_color_never_keep_alt_text() {
     let (_, plain) = run(&["--color", "never", "--base", IMAGE_DIR], IMAGE_MARKDOWN);
     assert_eq!(plain, "[image: sun]\n");
 }
+
+#[test]
+fn shell_startup_files_are_verbatim_highlighted_and_respect_format_override() {
+    struct TempDir(std::path::PathBuf);
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let dir = (0..1024)
+        .find_map(|serial| {
+            let path = std::env::temp_dir()
+                .join(format!("mu-shell-startup-{}-{serial}", std::process::id()));
+            match std::fs::create_dir(&path) {
+                Ok(()) => Some(TempDir(path)),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => None,
+                Err(error) => panic!("cannot create test directory: {error}"),
+            }
+        })
+        .expect("cannot allocate test directory");
+    for name in [
+        ".bashrc",
+        ".bash_profile",
+        ".bash_login",
+        ".bash_logout",
+        ".profile",
+        ".zshrc",
+        ".zprofile",
+        ".zshenv",
+        ".zlogin",
+        ".zlogout",
+    ] {
+        let path = dir.0.join(name);
+        std::fs::write(&path, "# Heading\nfor x in a; do echo $x; done\n").unwrap();
+        let path = path.to_str().unwrap();
+        let (code, plain) = run(&["--color=never", path], "");
+        assert_eq!(code, 0, "{name}");
+        assert_eq!(plain, "# Heading\nfor x in a; do echo $x; done\n", "{name}");
+        let (_, color) = run(&["--color=always", path], "");
+        assert!(
+            color.contains("\x1b[0;1;35mfor\x1b[0m"),
+            "{name}: {color:?}"
+        );
+        let (_, markdown) = run(&["--format=markdown", "--color=never", path], "");
+        assert!(markdown.starts_with("Heading\n"), "{name}: {markdown:?}");
+    }
+    let other = dir.0.join(".bashrc.backup");
+    std::fs::write(&other, "# Heading\n").unwrap();
+    let (_, out) = run(&["--color=never", other.to_str().unwrap()], "");
+    assert!(out.starts_with("Heading\n"), "{out:?}");
+    let script = dir.0.join("script");
+    std::fs::write(&script, "#!/bin/sh\nfor x in a; do echo $x; done\n").unwrap();
+    let (_, out) = run(&["--color=always", script.to_str().unwrap()], "");
+    assert!(out.contains("\x1b[0;1;35mfor\x1b[0m"), "{out:?}");
+}
