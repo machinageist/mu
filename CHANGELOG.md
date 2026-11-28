@@ -14,6 +14,7 @@ All notable changes to mu are recorded here. The format follows [Keep a Changelo
 - Development guide lists release history through 0.9.2
 
 ### Fixed
+- Installing directly from the Git repository no longer fails on an obsolete website submodule
 - Standalone linked EPUB images render with their linked labels instead of showing only alt text
 - Image downscaling uses area resampling for fractional scale ratios, preserving more source detail
 
