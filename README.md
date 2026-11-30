@@ -24,7 +24,7 @@ cargo install --git https://github.com/machinageist/mu
 cargo install --path .
 ```
 
-Requires Rust 1.85+ (edition 2024). Linux and macOS (terminal width comes from the `TIOCGWINSZ` ioctl). Reading PDF needs `pdftotext` from poppler (`brew install poppler` or `apt install poppler-utils`); everything else is built in.
+Requires a current stable Rust toolchain (checked with 1.100.1). Linux and macOS (terminal width comes from the `TIOCGWINSZ` ioctl). Reading PDF needs `pdftotext` from poppler (`brew install poppler` or `apt install poppler-utils`); everything else is built in.
 
 ## Usage
 
@@ -33,7 +33,8 @@ mu [OPTIONS] [FILE | URL]
 
 Reads FILE, or stdin when FILE is - or absent, or fetches an http(s) URL.
 
-  -f, --format <NAME>  Force a format: markdown, html, rst, org, asciidoc, json, yaml, toml
+  -f, --format <NAME>  Force a format: markdown, html, rst, org, asciidoc, json, yaml, toml,
+                       csv, tsv, xml, man, ipynb, epub, pdf, code
       --images <MODE>  auto, fetch or never (default: auto; fetch also downloads http(s) images)
       --base <DIR|URL> Resolve relative image paths here (default: the file's folder)
       --toc            Print the document's outline (its headings) and exit
@@ -187,8 +188,8 @@ The Markdown mapping below is the reference; the other document formats map thei
 
 ## Design
 
-- **Images:** `png`, `zune-jpeg`, `gif` and `image-webp` decode raster images; `resvg` (default features off: no text, no system fonts) renders SVG. Fitting, resampling and the half-block, Kitty and iTerm2 encoders are hand-written. Decoded images are cached for the run, so a pager resize redraws without reloading.
-- **Parser:** [pulldown-cmark](https://github.com/pulldown-cmark/pulldown-cmark) with default features off and `simd` on (CommonMark plus GFM tables, strikethrough, task lists, footnotes, alerts). HTML, reStructuredText, Org and AsciiDoc have small hand-written, tolerant parsers that emit the same pulldown-cmark events, so they reuse the whole layout engine. JSON, YAML and TOML have hand-written tokenizers feeding a shared printer. The other dependencies are `unicode-width` (CJK and emoji columns) and `libc` (one ioctl).
+- **Images:** `png`, `zune-jpeg`, `gif` and `image-webp` decode raster images; `resvg` (default features off: no text, no system fonts) renders SVG. Fitting, resampling and the half-block, Kitty and iTerm2 encoders are part of mu, not a library. Decoded images are cached for the run, so a pager resize redraws without reloading.
+- **Parser:** [pulldown-cmark](https://github.com/pulldown-cmark/pulldown-cmark) with default features off and `simd` on (CommonMark plus GFM tables, strikethrough, task lists, footnotes, alerts). HTML, reStructuredText, Org and AsciiDoc have small, tolerant parsers of mu's own that emit the same pulldown-cmark events, so they reuse the whole layout engine. JSON, YAML and TOML have mu's own tokenizers feeding a shared printer. The other dependencies include `unicode-width` and `unicode-segmentation` (text width and grapheme boundaries), `miniz_oxide` (EPUB zip entries) and `libc` (terminal calls).
 - **Theme:** text uses only the 16 base ANSI colors plus bold, dim, italic, underline and strike, so output follows your terminal's palette instead of fighting it.
 - **Untrusted input:** control characters in the document (including ESC, BEL and C1 codes) are replaced with `�` before output, so a hostile file cannot set your title, write to the clipboard via OSC 52, or clear the screen. The only escapes mu emits are its own: SGR styling, validated and encoded OSC 8 hyperlinks and, for images, 24-bit colors and Kitty or iTerm2 image sequences whose payload mu encodes itself.
 - **Pipeline:** events → per-block buffer of styled word atoms in one text arena → word wrap → container gutters (quote bars, list indents) prepended per line → one buffered write, or the pager. Styles are emitted lazily and every line closes its own style and hyperlink before its newline. Hyperlinks exclude padding, gutters, table borders and the status bar, so the pager can draw any window of lines on its own.
@@ -242,7 +243,7 @@ The library does not inspect terminal environment variables: `Options.links: boo
 
 Semantic Versioning, with every change recorded in `CHANGELOG.md`. Release and commit rules are in `CONTRIBUTING.md`.
 
-The user guide lives in `docs/wiki/`, one Markdown page per wiki page, and changes in the same commit as the feature it describes. `scripts/check-docs.sh` checks that before a release.
+The user guide is at [mu.machinageist.dev](https://mu.machinageist.dev). Its source is in the [mg-server repository](https://github.com/machinageist/mg-server/tree/main/content/projects/mu/wiki), and `docs/wiki` is a link to it that works only where both repositories are checked out.
 
 **EPUB books** are read in-process: the spine gives the reading order, each chapter's body is shown through the HTML presenter, and the book's title and authors head the document. Pictures are taken from the book and drawn like any other image, chapter headings fill the outline, and internal link labels can be followed with the pager's keyboard navigation. External HTTP(S)/mailto links follow `--links`. The zip is checked as it is read: at most 10,000 entries, 64 MB per entry and 256 MB in all, and Zip64 and encrypted books are refused.
 
@@ -262,6 +263,10 @@ The user guide lives in `docs/wiki/`, one Markdown page per wiki page, and chang
 - EPUB: no general CSS cascade or stylesheet support, fixed-layout or DRM books, and an EPUB unpacked into a folder (as Apple Books stores them) must be zipped first. PDF: text only, no images or bookmarks, nothing at all without `pdftotext`, and scanned pages without a text layer come out empty.
 - Very deep nesting stops shrinking content below 16 columns and overflows instead.
 - Definition lists, math and wiki links are not enabled; they render as plain text.
+
+## How it was made
+
+I set the goals and chose Rust, directed AI agents on the code, and troubleshot bugs.
 
 ## License
 

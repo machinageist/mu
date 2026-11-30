@@ -106,7 +106,7 @@ Common shell startup filenames (`.bashrc`, `.bash_profile`, `.bash_login`, `.bas
 - At a fixed hyperlink policy, stripping SGR from color output gives exactly the plain output. Changing hyperlink policy may change visible layout by removing or restoring printed URL suffixes
 - Every styled line resets its style and closes its hyperlink before its newline, so the pager can draw any window of lines
 - No control character from the input reaches the output. The only escapes mu writes are its own: SGR codes, validated and encoded OSC 8 hyperlinks, 24-bit colors for half-block images, and Kitty or iTerm2 image sequences with payloads mu encodes
-- Malformed input never panics or errors. It renders on a best-effort basis
+- Malformed input should not panic or error, and tests check for this. It renders on a best-effort basis
 - A closed pipe is a success. Exit codes: 0 ok, 1 read/write error, fetch failure or HTTP status of 400 or more, 2 usage error
 
 ## Pager
